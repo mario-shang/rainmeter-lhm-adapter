@@ -1,0 +1,15 @@
+﻿# Build outputs
+Plugin/build/
+Tools/generate_map/bin/
+Tools/generate_map/obj/
+.tools/
+
+# IDE
+.vs/
+.vscode/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+Desktop.ini
