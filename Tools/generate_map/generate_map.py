@@ -1,140 +1,145 @@
-﻿# LHM Sensor Map Generator (Python)
+﻿# LHM Sensor Map Generator (Python, Phase 2)
 #
-# Scans LibreHardwareMonitor WMI namespace and generates sensor_map.ini.
-# Uses win32com for WMI access -- no .NET dependency.
+# Scans LibreHardwareMonitor by loading LibreHardwareMonitorLib.dll directly
+# via pythonnet (.NET Framework interop) -- no WMI, no separate LHM process.
+# Generates sensor_map.ini mapping HWiNFO-compatible numeric sensor IDs to the
+# (HardwareType, HardwareName, SensorType, SensorName) tuples the plugin's
+# LhmBridge matches against.
+#
+# Requirements:
+#   pip install pythonnet
+#   LibreHardwareMonitorLib.dll at LHM_LIB_PATH (env) or the default install
+#   path C:\Program Files\LibreHardwareMonitor.
 #
 # Usage:
 #   python generate_map.py [output_path]
-#
-#   If output_path omitted, writes to sensor_map.ini in current directory.
+#   If output_path is omitted, writes sensor_map.ini in the current directory.
 #   Copy the generated file to:
 #     %APPDATA%\Rainmeter\Plugins\LHMAdapter\sensor_map.ini
+#
+# Sensor IDs are FNV-1a 32-bit hashes of "<hw_type>|<hw_name>|<sensor_type>|<sensor_name>"
+# (UTF-8). This is unchanged from Phase 1 so existing skins keep working.
 
-import sys
 import os
+import sys
 from datetime import datetime
 
-# FNV-1a 32-bit hash -- must match C# implementation exactly
+DEFAULT_LHM_DLL = r"C:\Program Files\LibreHardwareMonitor\LibreHardwareMonitorLib.dll"
+
+
 def fnv1a_32(data: str) -> int:
     FNV_OFFSET = 0x811c9dc5
     FNV_PRIME = 0x01000193
     h = FNV_OFFSET
-    # Encode as UTF-8 bytes for consistent hashing
-    for b in data.encode('utf-8'):
+    for b in data.encode("utf-8"):
         h ^= b
         h = (h * FNV_PRIME) & 0xFFFFFFFF
     return h
 
+
 def compute_sensor_id(hw_type: str, hw_name: str, sensor_type: str, sensor_name: str) -> int:
-    """Compute deterministic 32-bit sensor ID from 4-tuple using FNV-1a."""
-    # Use pipe separator between fields (pipe is not used in sensor names)
+    """Deterministic 32-bit sensor ID (FNV-1a) of the pipe-separated tuple."""
     combined = f"{hw_type}|{hw_name}|{sensor_type}|{sensor_name}"
     return fnv1a_32(combined)
 
-def check_lhm_available() -> bool:
-    """Check if LHM WMI namespace is accessible."""
+
+def find_lhm_dll() -> str:
+    env = os.environ.get("LHM_LIB_PATH", "")
+    if env and os.path.isfile(env):
+        return env
+    if os.path.isfile(DEFAULT_LHM_DLL):
+        return DEFAULT_LHM_DLL
+    alt = r"C:\Program Files (x86)\LibreHardwareMonitor\LibreHardwareMonitorLib.dll"
+    if os.path.isfile(alt):
+        return alt
+    return ""
+
+
+def enumerate_sensors(lhm_dll: str):
+    """Load LHM via pythonnet and return a list of sensor dicts."""
+    # pythonnet 3.x: explicitly select the .NET Framework runtime BEFORE
+    # importing clr, so the .NET Framework 4.7.2 LHM assembly loads cleanly.
     try:
-        import win32com.client
-        locator = win32com.client.Dispatch("WbemScripting.SWbemLocator")
-        # Try both possible namespaces
-        for ns in ["root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"]:
-            try:
-                locator.ConnectServer(".", ns)
-                return True
-            except Exception:
-                continue
-        return False
-    except ImportError:
-        print("ERROR: win32com not available. Install: pip install pywin32")
-        return False
+        import pythonnet
+        pythonnet.load("netfx")
+    except Exception:
+        pass  # pythonnet 2.x or runtime already selected -> import clr below
 
-def enumerate_sensors():
-    """Enumerate all sensors from LHM WMI namespace, returns list of dicts."""
-    import win32com.client
+    import clr
 
-    locator = win32com.client.Dispatch("WbemScripting.SWbemLocator")
+    # AddReference with a full path uses Assembly.LoadFrom, whose load-from
+    # context probes the assembly's directory for LHM's own dependencies
+    # (System.Collections.Immutable, HidSharp, ...).
+    clr.AddReference(lhm_dll)
 
-    # Try both namespaces
-    wmi_service = None
-    for ns in ["root\\LibreHardwareMonitor", "root\\OpenHardwareMonitor"]:
-        try:
-            wmi_service = locator.ConnectServer(".", ns)
-            break
-        except Exception:
-            continue
+    from LibreHardwareMonitor.Hardware import Computer
 
-    if wmi_service is None:
-        raise RuntimeError("Cannot connect to LHM WMI namespace")
+    computer = Computer()
+    computer.IsCpuEnabled = True
+    computer.IsGpuEnabled = True
+    computer.IsMotherboardEnabled = True
+    computer.IsControllerEnabled = True
+    computer.IsStorageEnabled = True
+    computer.IsNetworkEnabled = True
+    computer.IsMemoryEnabled = True
+    computer.IsBatteryEnabled = True
+    computer.IsPsuEnabled = True
+    computer.IsPowerMonitorEnabled = True
+    computer.Open()
 
-    # Step 1: Build hardware map (__PATH -> (HardwareType, Name))
-    hardware_map = {}
-    try:
-        hw_objects = wmi_service.ExecQuery("SELECT * FROM Hardware")
-        for hw in hw_objects:
-            hw_path = hw.Properties_("__PATH").Value or ""
-            hw_type = hw.Properties_("HardwareType").Value or "Unknown"
-            hw_name = hw.Properties_("Name").Value or ""
-            if hw_path:
-                hardware_map[hw_path] = (hw_type, hw_name)
-    except Exception as e:
-        print(f"Warning: Could not enumerate Hardware: {e}")
-
-    # Step 2: Enumerate sensors and look up hardware info
     sensors = []
     seen_ids = set()
 
-    try:
-        sensor_objects = wmi_service.ExecQuery("SELECT * FROM Sensor")
-        for sensor in sensor_objects:
+    def visit(hw):
+        try:
+            hw.Update()
+        except Exception:
+            pass
+        hw_type = str(hw.HardwareType)   # enum ToString, e.g. "Cpu", "GpuNvidia"
+        hw_name = str(hw.Name)
+        for s in hw.Sensors:
             try:
-                sensor_type = sensor.Properties_("SensorType").Value or ""
-                sensor_name = sensor.Properties_("Name").Value or ""
-                parent_path = sensor.Properties_("Parent").Value or ""
-
-                if not sensor_name or not sensor_type:
-                    continue
-
-                # Look up hardware info
-                hw_type = "Unknown"
-                hw_name = "Unknown"
-                if parent_path and parent_path in hardware_map:
-                    hw_type, hw_name = hardware_map[parent_path]
-
-                # Generate sensor ID
-                sid = compute_sensor_id(hw_type, hw_name, sensor_type, sensor_name)
-
-                if sid in seen_ids:
-                    print(f"WARNING: Hash collision for ID {sid}: "
-                          f"{hw_type}/{hw_name}/{sensor_type}/{sensor_name}")
-                    continue
-                seen_ids.add(sid)
-
-                sensors.append({
-                    "id": sid,
-                    "hw_type": hw_type,
-                    "hw_name": hw_name,
-                    "sensor_type": sensor_type,
-                    "sensor_name": sensor_name,
-                })
+                sensor_type = str(s.SensorType)  # e.g. "Temperature", "Load"
+                sensor_name = str(s.Name)
             except Exception:
-                # Skip sensors that throw on property access
                 continue
-    except Exception as e:
-        print(f"Error querying sensors: {e}")
+            if not sensor_name or not sensor_type:
+                continue
+            sid = compute_sensor_id(hw_type, hw_name, sensor_type, sensor_name)
+            if sid in seen_ids:
+                print(f"WARNING: hash collision for ID {sid}: "
+                      f"{hw_type}/{hw_name}/{sensor_type}/{sensor_name}")
+                continue
+            seen_ids.add(sid)
+            sensors.append({
+                "id": sid,
+                "hw_type": hw_type,
+                "hw_name": hw_name,
+                "sensor_type": sensor_type,
+                "sensor_name": sensor_name,
+            })
+        for sub in hw.SubHardware:
+            visit(sub)
 
-    # Sort by hardware type, sensor type, sensor name
+    for hw in computer.Hardware:
+        visit(hw)
+
+    try:
+        computer.Close()
+    except Exception:
+        pass
+
     sensors.sort(key=lambda s: (
         s["hw_type"].lower(),
         s["sensor_type"].lower(),
-        s["sensor_name"].lower()
+        s["sensor_name"].lower(),
     ))
-
     return sensors
 
+
 def write_sensor_map(path: str, sensors: list):
-    """Write sensor_map.ini file."""
     lines = []
-    lines.append("; LHM Sensor Map for Rainmeter HWiNFO Adapter")
+    lines.append("; LHM Sensor Map for Rainmeter HWiNFO Adapter (Phase 2: direct library)")
     lines.append(f"; Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     lines.append(f"; Total sensors: {len(sensors)}")
     lines.append(";")
@@ -157,24 +162,32 @@ def write_sensor_map(path: str, sensors: list):
     with open(path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
+
 def main():
     output_path = sys.argv[1] if len(sys.argv) > 1 else "sensor_map.ini"
 
-    print("LHM Sensor Map Generator (Python)")
-    print("==================================")
+    print("LHM Sensor Map Generator (Python, pythonnet)")
+    print("============================================")
     print()
 
-    if not check_lhm_available():
-        print("ERROR: LibreHardwareMonitor WMI namespace not found.")
-        print("Please ensure LHM is running as Administrator.")
-        print("Expected namespace: root\\LibreHardwareMonitor (or root\\OpenHardwareMonitor)")
+    lhm_dll = find_lhm_dll()
+    if not lhm_dll:
+        print("ERROR: LibreHardwareMonitorLib.dll not found.")
+        print("Set LHM_LIB_PATH to its full path, or install LHM at the default location.")
         return 1
+    print(f"Using LHM library: {lhm_dll}")
 
-    print("Scanning LHM sensors via WMI...")
-    sensors = enumerate_sensors()
+    try:
+        sensors = enumerate_sensors(lhm_dll)
+    except Exception as e:
+        print(f"ERROR enumerating sensors: {type(e).__name__}: {e}")
+        print("Hint: 'pip install pythonnet'. Loading LHM may require running as")
+        print("Administrator for CPU/temperature sensors (kernel driver access).")
+        return 2
 
     if not sensors:
-        print("WARNING: No sensors found. Is LHM detecting hardware correctly?")
+        print("WARNING: no sensors found. Is LHM detecting hardware? Some sensors")
+        print("require Administrator privileges (kernel driver).")
         return 1
 
     print(f"Found {len(sensors)} sensors.")
@@ -182,7 +195,8 @@ def main():
     print("Sensor List:")
     print("------------")
     for s in sensors:
-        print(f"  [{s['hw_type']}] {s['hw_name']} - {s['sensor_type']}: {s['sensor_name']} (ID: {s['id']})")
+        print(f"  [{s['hw_type']}] {s['hw_name']} - {s['sensor_type']}: "
+              f"{s['sensor_name']} (ID: {s['id']})")
     print()
 
     write_sensor_map(output_path, sensors)
@@ -191,9 +205,10 @@ def main():
     print("Next steps:")
     print("  1. Review the generated sensor_map.ini")
     print("  2. Copy it to: %APPDATA%\\Rainmeter\\Plugins\\LHMAdapter\\sensor_map.ini")
-    print("  3. Load your HWiNFO skin in Rainmeter")
-
+    print("  3. Make sure LhmBridge.dll sits beside HWiNFO.dll in the Rainmeter")
+    print("     plugins folder, then load your HWiNFO skin in Rainmeter.")
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

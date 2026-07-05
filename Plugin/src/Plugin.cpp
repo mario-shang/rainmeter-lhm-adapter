@@ -1,8 +1,8 @@
-// Rainmeter LHM Adapter Plugin
+﻿// Rainmeter LHM Adapter Plugin
 //
 // This DLL emulates the HWiNFO plugin interface for Rainmeter.
-// Instead of reading HWiNFO shared memory, it queries LibreHardwareMonitor
-// via WMI and maps HWiNFO numeric sensor IDs to LHM sensor identifiers.
+// Instead of reading HWiNFO shared memory, it loads the LibreHardwareMonitorLib .NET library via an in-process
+// CLR host and maps HWiNFO numeric sensor IDs to LHM sensor identifiers.
 //
 // Rainmeter plugin entry points:
 //   Initialize  — called once per measure on skin load/refresh
@@ -21,7 +21,7 @@
 #define RAINMETER_PLUGIN_EXPORTS
 #include "RainmeterPluginApi.h"
 #include "SensorMap.h"
-#include "LhmWmiClient.h"
+#include "LhmLibClient.h"
 
 #include <windows.h>
 #include <string>
@@ -40,9 +40,9 @@ struct MeasureData {
 
 // ─── Global state ──────────────────────────────────────────────────────────
 
-// We use a single WMI client shared across all measures.
-// WMI queries are cached per-Update cycle to avoid redundant COM calls.
-static LhmWmiClient g_wmiClient;
+// We use a single LHM client shared across all measures. The bridge
+// refreshes sensor readings at most every 250 ms (see LhmBridge).
+static LhmLibClient g_lhmClient;
 static SensorMap g_sensorMap;
 static std::unordered_map<UINT, MeasureData> g_measures;
 static std::mutex g_mutex;  // protects g_measures (Rainmeter may call from multiple threads)
@@ -84,10 +84,10 @@ RM_EXPORT UINT RMAPI Initialize(
 
     std::lock_guard<std::mutex> lock(g_mutex);
 
-    // Lazy-init WMI on first measure
-    if (!g_wmiClient.IsAvailable()) {
-        // TODO: Log warning if WMI init fails
-        g_wmiClient.Initialize();
+    // Lazy-init the LHM client on first measure
+    if (!g_lhmClient.IsAvailable()) {
+        // TODO: Log warning if LHM init fails
+        g_lhmClient.Initialize();
     }
 
     // Lazy-load config on first measure (if not already loaded)
@@ -136,9 +136,9 @@ RM_EXPORT double RMAPI Update(UINT id) {
 
     MeasureData& data = it->second;
 
-    if (data.mapping && g_wmiClient.IsAvailable()) {
+    if (data.mapping && g_lhmClient.IsAvailable()) {
         // Query LHM for the sensor value
-        double value = g_wmiClient.QuerySensorValue(
+        double value = g_lhmClient.QuerySensorValue(
             data.mapping->hardwareType,
             data.mapping->hardwareName,
             data.mapping->sensorType,
@@ -212,7 +212,7 @@ RM_EXPORT void RMAPI Finalize(HMODULE instance, UINT id) {
 
     // If this was the last measure, clean up WMI
     if (g_measures.empty()) {
-        g_wmiClient.Shutdown();
+        g_lhmClient.Shutdown();
         g_sensorMap.Clear();
     }
 }
@@ -229,7 +229,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD reason, LPVOID reserved) {
             {
                 std::lock_guard<std::mutex> lock(g_mutex);
                 g_measures.clear();
-                g_wmiClient.Shutdown();
+                g_lhmClient.Shutdown();
                 g_sensorMap.Clear();
             }
             break;

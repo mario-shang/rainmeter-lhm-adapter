@@ -1,110 +1,99 @@
-﻿# Install script for rainmeter-lhm-adapter
-# Copies the built DLL and sensor_map.ini to Rainmeter directories.
+﻿# Install script for rainmeter-lhm-adapter (Phase 2)
+# Copies the built plugin DLL, the managed bridge DLL, and sensor_map.ini
+# into the Rainmeter plugin directories.
 #
 # Usage:
-#   .\install.ps1                   # Install to default Rainmeter paths
-#   .\install.ps1 -DllOnly          # Only copy the DLL
+#   .\install.ps1                   # Install everything to default paths
+#   .\install.ps1 -DllOnly          # Only copy HWiNFO.dll + LhmBridge.dll
 #   .\install.ps1 -MapOnly          # Only copy sensor_map.ini
-#   .\install.ps1 -RainmeterPath "C:\Custom\Rainmeter"  # Custom Rainmeter path
+#   .\install.ps1 -RainmeterPath "C:\Custom\Rainmeter"  # Custom Rainmeter root
+#
+# LhmBridge.dll MUST sit next to HWiNFO.dll (the plugin discovers it beside
+# itself), so both are copied to the same Rainmeter plugins folder.
 
 param(
-    [switch],
-    [switch],
-    [string] = ""
+    [switch]$DllOnly,
+    [switch]$MapOnly,
+    [string]$RainmeterPath = ""
 )
 
-Continue = "Stop"
- = Split-Path -Parent System.Management.Automation.InvocationInfo.MyCommand.Path
+$ErrorActionPreference = "Stop"
+$ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-# Find Rainmeter
-if () {
-     = "\Plugins"
-}
-else {
-    # Check common locations
-     = "C:\Users\Administrator\AppData\Roaming\Rainmeter\Plugins"
-    if (-not (Test-Path )) {
-        # Try Program Files
-         = "C:\Program Files\Rainmeter\Plugins"
+# Locate the Rainmeter plugins directory.
+if ($RainmeterPath) {
+    $PluginsDir = Join-Path $RainmeterPath "Plugins"
+} else {
+    $PluginsDir = Join-Path $env:APPDATA "Rainmeter\Plugins"
+    if (-not (Test-Path $PluginsDir)) {
+        $PluginsDir = "C:\Program Files\Rainmeter\Plugins"
     }
-    if (-not (Test-Path )) {
+    if (-not (Test-Path $PluginsDir)) {
         Write-Error "Rainmeter Plugins directory not found. Use -RainmeterPath to specify."
         Write-Host "Expected: %APPDATA%\Rainmeter\Plugins or C:\Program Files\Rainmeter\Plugins"
         exit 1
     }
 }
 
- = "C:\Users\Administrator\AppData\Roaming\Rainmeter\Plugins\LHMAdapter"
+# sensor_map.ini lives in its own subfolder of the plugins directory.
+$LhmAdapterDir = Join-Path $PluginsDir "LHMAdapter"
 
- = (-not  -and -not )
+$InstallDll = (-not $MapOnly)
+$InstallMap = (-not $DllOnly)
 
 # ============================================================================
-# Copy DLL
+# Copy plugin DLLs (HWiNFO.dll + LhmBridge.dll)
 # ============================================================================
-if ( -or ) {
-    Write-Host "Installing Plugin DLL..." -ForegroundColor Cyan
+if ($InstallDll) {
+    Write-Host "Installing Plugin DLLs..." -ForegroundColor Cyan
 
-    # Find the built DLL
-     = @(
-        "\Plugin\build\bin\Release\HWiNFO.dll",
-        "\Plugin\build\bin\HWiNFO.dll"
-    )
+    $binDir = Join-Path $ProjectRoot "Plugin\build\bin\Release"
+    $hwinfo = Join-Path $binDir "HWiNFO.dll"
+    $bridge = Join-Path $binDir "LhmBridge.dll"
 
-     = 
-    foreach ( in ) {
-        if (Test-Path ) {
-             = 
-            break
-        }
+    if (-not (Test-Path $hwinfo)) {
+        Write-Error "HWiNFO.dll not found at $hwinfo. Run .\build.ps1 first."
+        exit 1
     }
-
-    if (-not ) {
-        Write-Error "HWiNFO.dll not found. Run .\build.ps1 first."
+    if (-not (Test-Path $bridge)) {
+        Write-Error "LhmBridge.dll not found at $bridge. Run .\build.ps1 first."
         exit 1
     }
 
-    Write-Host "  Source: "
-    Write-Host "  Dest:   \HWiNFO.dll"
-
-    New-Item -ItemType Directory -Force -Path  | Out-Null
-    Copy-Item -Path  -Destination "\HWiNFO.dll" -Force
-    Write-Host "  DLL installed." -ForegroundColor Green
+    New-Item -ItemType Directory -Force -Path $PluginsDir | Out-Null
+    Copy-Item -Path $hwinfo -Destination (Join-Path $PluginsDir "HWiNFO.dll") -Force
+    Copy-Item -Path $bridge -Destination (Join-Path $PluginsDir "LhmBridge.dll") -Force
+    Write-Host "  HWiNFO.dll  -> $PluginsDir\HWiNFO.dll" -ForegroundColor Green
+    Write-Host "  LhmBridge.dll -> $PluginsDir\LhmBridge.dll" -ForegroundColor Green
 }
 
 # ============================================================================
 # Copy sensor_map.ini
 # ============================================================================
-if ( -or ) {
+if ($InstallMap) {
     Write-Host "Installing Sensor Map..." -ForegroundColor Cyan
 
-     = @(
-        "\sensor_map.ini",
-        "\Tools\generate_map\sensor_map.ini"
-    )
-
-     = 
-    foreach ( in ) {
-        if (Test-Path ) {
-             = 
-            break
-        }
+    $map = $null
+    foreach ($candidate in @(
+        (Join-Path $ProjectRoot "sensor_map.ini"),
+        (Join-Path $ProjectRoot "Tools\generate_map\sensor_map.ini")
+    )) {
+        if (Test-Path $candidate) { $map = $candidate; break }
     }
-
-    if (-not ) {
-        Write-Error "sensor_map.ini not found. Run generate_map first: python Tools\generate_map\generate_map.py"
+    if (-not $map) {
+        Write-Error "sensor_map.ini not found. Generate it first:"
+        Write-Host "  pip install pythonnet"
+        Write-Host "  python Tools\generate_map\generate_map.py"
         exit 1
     }
 
-    Write-Host "  Source: "
-    Write-Host "  Dest:   \sensor_map.ini"
-
-    New-Item -ItemType Directory -Force -Path  | Out-Null
-    Copy-Item -Path  -Destination "\sensor_map.ini" -Force
-    Write-Host "  Sensor map installed." -ForegroundColor Green
+    New-Item -ItemType Directory -Force -Path $LhmAdapterDir | Out-Null
+    Copy-Item -Path $map -Destination (Join-Path $LhmAdapterDir "sensor_map.ini") -Force
+    Write-Host "  sensor_map.ini -> $LhmAdapterDir\sensor_map.ini" -ForegroundColor Green
 }
 
-Write-Host "
-Installation complete!" -ForegroundColor Green
-Write-Host "
-Restart Rainmeter to load the plugin." -ForegroundColor Yellow
-Write-Host "Make sure both LHM and Rainmeter are running as Administrator." -ForegroundColor Yellow
+Write-Host ""
+Write-Host "Installation complete!" -ForegroundColor Green
+Write-Host "Restart Rainmeter to load the plugin." -ForegroundColor Yellow
+Write-Host "Note: CPU temperature sensors require Rainmeter to run as Administrator" -ForegroundColor Yellow
+Write-Host "      (LHM kernel-driver access); load/fan/memory sensors do not." -ForegroundColor Yellow

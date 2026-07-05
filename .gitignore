@@ -13,3 +13,9 @@ Tools/generate_map/obj/
 # OS
 Thumbs.db
 Desktop.ini
+
+# Direct cl/csc scratch (dev probes / standalone test compiles)
+*.obj
+*.tlh
+*.tli
+*.pdb
