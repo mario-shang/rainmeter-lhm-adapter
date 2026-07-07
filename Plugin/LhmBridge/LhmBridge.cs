@@ -1,4 +1,4 @@
-﻿// LhmBridge -- managed bridge between the native Rainmeter plugin and
+// LhmBridge -- managed bridge between the native Rainmeter plugin and
 // LibreHardwareMonitorLib.dll.
 //
 // The native plugin hosts the CLR, loads this assembly via
@@ -25,6 +25,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Security;
+using System.Text;
 using System.Threading;
 using LibreHardwareMonitor.Hardware;
 
@@ -51,8 +52,23 @@ namespace LhmAdapter
         static Bridge()
         {
             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
+            AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         }
 
+        // Last-resort breadcrumb: if any managed exception goes unhandled
+        // (including a Corrupted State Exception that escapes the per-method
+        // guards below), record it so GetLastError() can surface it. This cannot
+        // keep the process alive, only aid diagnosis.
+        private static void OnUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            try
+            {
+                Exception ex = (e != null) ? e.ExceptionObject as Exception : null;
+                s_lastError = "UNHANDLED " + (ex != null ? ex.ToString()
+                                                : (e != null ? e.ToString() : "?"));
+            }
+            catch { }
+        }
         private static Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
         {
             try
@@ -179,23 +195,36 @@ namespace LhmAdapter
         // SensorType and SensorName. Empty HardwareType/HardwareName act as
         // wildcards (matches the legacy WMI client semantics). Returns 0.0 if
         // the sensor is not found or has no current reading.
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
         public double GetValue(string hardwareType, string hardwareName,
                                string sensorType, string sensorName)
         {
-            if (_computer == null)
-                return 0.0;
-            EnsureUpdated();
-            lock (_lock)
+            try
             {
-                foreach (IHardware hw in _computer.Hardware)
+                if (_computer == null)
+                    return 0.0;
+                EnsureUpdated();
+                lock (_lock)
                 {
-                    double v = FindInHardwareLocked(hw, hardwareType, hardwareName,
-                                                     sensorType, sensorName);
-                    if (!double.IsNaN(v))
-                        return v;
+                    foreach (IHardware hw in _computer.Hardware)
+                    {
+                        double v = FindInHardwareLocked(hw, hardwareType, hardwareName,
+                                                         sensorType, sensorName);
+                        if (!double.IsNaN(v))
+                            return v;
+                    }
                 }
+                return 0.0;
             }
-            return 0.0;
+            catch (Exception ex)
+            {
+                // Never let a managed exception (incl. CSE) escape to the native
+                // host and crash Rainmeter -- the MTA worker is the real fix; this
+                // is defense in depth. Returns the safe default 0.0.
+                s_lastError = "GetValue FAILED " + ex.ToString();
+                return 0.0;
+            }
         }
 
         // Depth-first search. A sensor is owned by the hardware it appears on;
@@ -237,6 +266,67 @@ namespace LhmAdapter
             return double.NaN;
         }
 
+        // Enumerate every sensor exposed by the opened Computer tree and return
+        // a newline-separated list of pipe-separated tuples:
+        //   <HardwareType>|<HardwareName>|<SensorType>|<SensorName>
+        // (one per line, no trailing newline). The native generate_map tool
+        // hashes each tuple (FNV-1a, UTF-8) into a HWiNFO sensor ID and writes
+        // sensor_map.ini. This walks the SAME DFS as FindInHardwareLocked, so
+        // the tuples exactly match what GetValue() matches a sensor against (a
+        // sensor is owned by -- and identified by -- its own hardware, not its
+        // parent). Sensors with an empty type or name are skipped (they cannot
+        // be matched meaningfully). Returns "" when not initialized.
+        [HandleProcessCorruptedStateExceptions]
+        [SecurityCritical]
+        public string ListSensors()
+        {
+            try
+            {
+                var sb = new StringBuilder();
+                if (_computer == null)
+                    return "";
+                lock (_lock)
+                {
+                    bool first = true;
+                    foreach (IHardware hw in _computer.Hardware)
+                    {
+                        AppendSensorsLocked(sb, hw, ref first);
+                    }
+                }
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                s_lastError = "ListSensors FAILED " + ex.ToString();
+                return "";
+            }
+        }
+
+        private void AppendSensorsLocked(StringBuilder sb, IHardware hw,
+                                         ref bool first)
+        {
+            string hwType = hw.HardwareType.ToString();
+            string hwName = hw.Name ?? "";
+            foreach (ISensor s in hw.Sensors)
+            {
+                string sensorType = s.SensorType.ToString();
+                string sensorName = s.Name ?? "";
+                if (string.IsNullOrEmpty(sensorType) ||
+                    string.IsNullOrEmpty(sensorName))
+                    continue;
+                if (!first)
+                    sb.Append('\n');
+                first = false;
+                sb.Append(hwType).Append('|')
+                  .Append(hwName).Append('|')
+                  .Append(sensorType).Append('|')
+                  .Append(sensorName);
+            }
+            foreach (IHardware sub in hw.SubHardware)
+            {
+                AppendSensorsLocked(sb, sub, ref first);
+            }
+        }
         public void Shutdown()
         {
             lock (_lock)

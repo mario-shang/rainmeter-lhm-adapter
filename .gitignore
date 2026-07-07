@@ -19,3 +19,15 @@ Desktop.ini
 *.tlh
 *.tli
 *.pdb
+
+
+# Crash-investigation / bisection run artifacts
+run_*.log
+run_*.txt
+phase3b_bisect.log
+phase3_verify.log
+rainmeter_verify.log
+generate_log.txt
+probe_result.txt
+__pycache__/
+commit_msg.txt

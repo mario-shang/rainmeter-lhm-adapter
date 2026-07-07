@@ -1,4 +1,4 @@
-﻿# Install script for rainmeter-lhm-adapter (Phase 2)
+# Install script for rainmeter-lhm-adapter (Phase 2)
 # Copies the built plugin DLL, the managed bridge DLL, and sensor_map.ini
 # into the Rainmeter plugin directories.
 #
@@ -82,8 +82,7 @@ if ($InstallMap) {
     }
     if (-not $map) {
         Write-Error "sensor_map.ini not found. Generate it first:"
-        Write-Host "  pip install pythonnet"
-        Write-Host "  python Tools\generate_map\generate_map.py"
+        Write-Host "  .\Plugin\build\bin\Release\generate_map.exe"
         exit 1
     }
 

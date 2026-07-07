@@ -1,4 +1,4 @@
-﻿// LhmLibClient -- native CLR host that drives LibreHardwareMonitorLib.dll
+// LhmLibClient -- native CLR host that drives LibreHardwareMonitorLib.dll
 // through the managed LhmBridge assembly.
 //
 // See LhmLibClient.h for the design overview. Everything .NET-related is
@@ -12,6 +12,14 @@
 
 #include <string>
 #include <vector>
+#include <thread>
+#include <mutex>
+#include <condition_variable>
+#include <queue>
+#include <functional>
+#include <future>
+#include <type_traits>
+#include <utility>
 
 #include "LhmLibClient.h"
 
@@ -161,10 +169,30 @@ struct LhmLibClient::Impl {
     bool available = false;
     bool initialized = false;
 
+    // -- MTA worker thread -------------------------------------------------
+    // Every CLR host + InvokeMember call runs on this worker, whose COM
+    // apartment is MTA (CoInitializeEx succeeds on a fresh thread). Rainmeter's
+    // plugin/calling thread is STA: CoInitializeEx(MULTITHREADED) there returns
+    // RPC_E_CHANGED_MODE and the thread stays STA, and running the CLR/LHM on it
+    // corrupts process state and crashes Rainmeter (Phase 3B APPCRASH
+    // 0xc0000005 in kernel32's INI/profile API, downstream of the STA run).
+    // Dispatching everything to a dedicated MTA thread reproduces the
+    // standalone test_plugin (MTA), which runs the same path without crashing.
+    // Each public call blocks the caller until the worker finishes its task.
+    std::thread worker;
+    std::mutex qmtx;
+    std::condition_variable qcv;
+    std::queue<std::function<void()>> tasks;
+    bool stop = false;
+    bool comInit = false;
+    bool workerStopped = false;
+
     Impl() { VariantInit(&target); }
     ~Impl() { VariantClear(&target); }
 
-    // Invoke an instance method taking string arguments on the bridge object.
+    // Invoke an instance method taking string args on the bridge object.
+    // MUST be called on the MTA worker thread (where the COM interface pointers
+    // were obtained), never on Rainmeter's STA thread.
     HRESULT Invoke(const wchar_t* name,
                    const std::wstring* args, size_t nArgs,
                    VARIANT* ret) {
@@ -177,20 +205,66 @@ struct LhmLibClient::Impl {
         if (psa) SafeArrayDestroy(psa);
         return hr;
     }
+
+    void startWorker() {
+        if (worker.joinable()) return;  // already running
+        worker = std::thread([this] { workerLoop(); });
+    }
+
+    void workerLoop() {
+        // Fresh thread => MTA init succeeds (unlike Rainmeter's STA thread).
+        comInit = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+        for (;;) {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lk(qmtx);
+                qcv.wait(lk, [this] { return stop || !tasks.empty(); });
+                if (stop && tasks.empty()) break;
+                task = std::move(tasks.front());
+                tasks.pop();
+            }
+            task();
+        }
+        if (comInit) CoUninitialize();
+    }
+
+    // Run fn on the MTA worker and block the caller until it finishes. Any C++
+    // exception is swallowed and a default-constructed value is returned, so a
+    // CLR/LHM failure never propagates back to (and crashes) Rainmeter's thread.
+    template <typename F>
+    auto runOnWorker(F&& fn) -> decltype(fn()) {
+        using R = decltype(fn());
+        if (workerStopped) {
+            if constexpr (std::is_void_v<R>) return;
+            else return R{};
+        }
+        auto prom = std::make_shared<std::promise<R>>();
+        auto fut = prom->get_future();
+        {
+            std::lock_guard<std::mutex> lk(qmtx);
+            tasks.emplace([prom, fn = std::forward<F>(fn)]() mutable {
+                try {
+                    if constexpr (std::is_void_v<R>) { fn(); prom->set_value(); }
+                    else { prom->set_value(fn()); }
+                } catch (...) {
+                    try {
+                        if constexpr (std::is_void_v<R>) { prom->set_value(); }
+                        else { R def{}; prom->set_value(std::move(def)); }
+                    } catch (...) {}
+                }
+            });
+        }
+        qcv.notify_one();
+        return fut.get();
+    }
+
+    // CLR host + LhmBridge load + Computer.Open(). Runs on the MTA worker.
+    bool initOnWorker();
 };
 
-LhmLibClient::LhmLibClient() : m_impl(new Impl()) {}
-LhmLibClient::~LhmLibClient() { Shutdown(); delete m_impl; }
-
-bool LhmLibClient::Initialize() {
-    if (!m_impl) return false;
-    if (m_impl->initialized) return m_impl->available;
-    m_impl->initialized = true;
-
-    // COM may already be initialized by Rainmeter; tolerate a mode mismatch.
-    HRESULT hrCom = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    (void)hrCom;
-
+// -- CLR hosting (runs on the MTA worker) ----------------------------------
+bool LhmLibClient::Impl::initOnWorker() {
+    // CoInitializeEx(MULTITHREADED) already done by workerLoop().
     std::wstring bridgePath = FindBridgePath();
     std::wstring lhmPath = FindLhmLibPath();
     if (bridgePath.empty()) return false;
@@ -230,27 +304,27 @@ bool LhmLibClient::Initialize() {
     if (FAILED(hr) || !handle) return false;
 
     // Unwrap yields the managed object as a VARIANT (CCW).
-    hr = handle->Unwrap(&m_impl->target);
+    hr = handle->Unwrap(&target);
     if (FAILED(hr)) return false;
 
     IUnknown* pUnk = nullptr;
-    if (m_impl->target.vt == VT_UNKNOWN) {
-        pUnk = m_impl->target.punkVal;
-    } else if (m_impl->target.vt == VT_DISPATCH) {
-        pUnk = reinterpret_cast<IUnknown*>(m_impl->target.pdispVal);
+    if (target.vt == VT_UNKNOWN) {
+        pUnk = target.punkVal;
+    } else if (target.vt == VT_DISPATCH) {
+        pUnk = reinterpret_cast<IUnknown*>(target.pdispVal);
     }
     if (!pUnk) return false;
 
     hr = pUnk->QueryInterface(__uuidof(mrl::_Object),
-                              reinterpret_cast<void**>(&m_impl->bridge));
-    if (FAILED(hr) || !m_impl->bridge) return false;
+                              reinterpret_cast<void**>(&bridge));
+    if (FAILED(hr) || !bridge) return false;
 
-    hr = m_impl->bridge->GetType(&m_impl->type);
-    if (FAILED(hr) || !m_impl->type) return false;
+    hr = bridge->GetType(&type);
+    if (FAILED(hr) || !type) return false;
 
     // Keep the runtime/appdomain alive for the lifetime of the client.
-    m_impl->host = host;
-    m_impl->appDomain = appDomain;
+    this->host = host;
+    this->appDomain = appDomain;
 
     // Configure MUST run before Initialize: Initialize references the
     // Computer type, so JIT-compiling it resolves LibreHardwareMonitorLib via
@@ -260,7 +334,7 @@ bool LhmLibClient::Initialize() {
         std::wstring cfgArg[1] = { lhmPath };
         VARIANT cfgRet;
         VariantInit(&cfgRet);
-        HRESULT cfgHr = m_impl->Invoke(L"Configure", cfgArg, 1, &cfgRet);
+        HRESULT cfgHr = Invoke(L"Configure", cfgArg, 1, &cfgRet);
         VariantClear(&cfgRet);
         if (FAILED(cfgHr)) return false;
     }
@@ -269,13 +343,26 @@ bool LhmLibClient::Initialize() {
     {
         VARIANT ret;
         VariantInit(&ret);
-        hr = m_impl->Invoke(L"Initialize", nullptr, 0, &ret);
+        hr = Invoke(L"Initialize", nullptr, 0, &ret);
         bool ok = SUCCEEDED(hr) &&
                   (ret.vt == VT_BOOL && ret.boolVal != VARIANT_FALSE);
         VariantClear(&ret);
-        m_impl->available = ok;
+        available = ok;
         return ok;
     }
+}
+
+// -- Public API (each dispatches to the MTA worker) --------------------------
+
+LhmLibClient::LhmLibClient() : m_impl(new Impl()) {}
+LhmLibClient::~LhmLibClient() { Shutdown(); delete m_impl; }
+
+bool LhmLibClient::Initialize() {
+    if (!m_impl) return false;
+    if (m_impl->initialized) return m_impl->available;
+    m_impl->initialized = true;
+    m_impl->startWorker();
+    return m_impl->runOnWorker([this] { return m_impl->initOnWorker(); });
 }
 
 double LhmLibClient::QuerySensorValue(
@@ -284,17 +371,35 @@ double LhmLibClient::QuerySensorValue(
     const std::wstring& sensorType,
     const std::wstring& sensorName) {
     if (!m_impl || !m_impl->available) return 0.0;
+    // Capture args by reference: the calling thread blocks until the worker
+    // finishes, so they outlive the task.
+    return m_impl->runOnWorker([this, &hardwareType, &hardwareName,
+                                &sensorType, &sensorName] {
+        std::wstring args[4] = { hardwareType, hardwareName, sensorType, sensorName };
+        VARIANT ret;
+        VariantInit(&ret);
+        HRESULT hr = m_impl->Invoke(L"GetValue", args, 4, &ret);
+        double result = 0.0;
+        if (SUCCEEDED(hr)) result = VariantToDouble(ret);
+        VariantClear(&ret);
+        return result;
+    });
+}
 
-    std::wstring args[4] = { hardwareType, hardwareName, sensorType, sensorName };
-    VARIANT ret;
-    VariantInit(&ret);
-    HRESULT hr = m_impl->Invoke(L"GetValue", args, 4, &ret);
-    double result = 0.0;
-    if (SUCCEEDED(hr)) {
-        result = VariantToDouble(ret);
-    }
-    VariantClear(&ret);
-    return result;
+std::wstring LhmLibClient::ListSensors() {
+    std::wstring result;
+    if (!m_impl || !m_impl->available) return result;
+    return m_impl->runOnWorker([this] {
+        VARIANT ret;
+        VariantInit(&ret);
+        HRESULT hr = m_impl->Invoke(L"ListSensors", nullptr, 0, &ret);
+        std::wstring r;
+        if (SUCCEEDED(hr) && ret.vt == VT_BSTR && ret.bstrVal) {
+            r.assign(ret.bstrVal);
+        }
+        VariantClear(&ret);
+        return r;
+    });
 }
 
 bool LhmLibClient::IsAvailable() const {
@@ -303,17 +408,30 @@ bool LhmLibClient::IsAvailable() const {
 
 void LhmLibClient::Shutdown() {
     if (!m_impl) return;
-    if (m_impl->available) {
-        VARIANT ret;
-        VariantInit(&ret);
-        m_impl->Invoke(L"Shutdown", nullptr, 0, &ret);
-        VariantClear(&ret);
+    if (m_impl->workerStopped) return;
+    if (!m_impl->worker.joinable()) { m_impl->workerStopped = true; return; }
+    // Run managed shutdown + release every CLR COM object on the MTA worker
+    // (the thread that created them), then retire the worker.
+    m_impl->runOnWorker([this] {
+        if (m_impl->available) {
+            VARIANT ret;
+            VariantInit(&ret);
+            m_impl->Invoke(L"Shutdown", nullptr, 0, &ret);
+            VariantClear(&ret);
+            m_impl->available = false;
+        }
+        m_impl->type = nullptr;
+        m_impl->bridge = nullptr;
+        m_impl->appDomain = nullptr;
+        m_impl->host = nullptr;
+        VariantClear(&m_impl->target);
+        VariantInit(&m_impl->target);
+    });
+    {
+        std::lock_guard<std::mutex> lk(m_impl->qmtx);
+        m_impl->stop = true;
     }
-    m_impl->available = false;
-    m_impl->type = nullptr;
-    m_impl->bridge = nullptr;
-    m_impl->appDomain = nullptr;
-    m_impl->host = nullptr;
-    VariantClear(&m_impl->target);
-    VariantInit(&m_impl->target);
+    m_impl->qcv.notify_one();
+    if (m_impl->worker.joinable()) m_impl->worker.join();
+    m_impl->workerStopped = true;
 }

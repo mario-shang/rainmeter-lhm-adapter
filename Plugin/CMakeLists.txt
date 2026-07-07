@@ -1,4 +1,4 @@
-﻿# Rainmeter LHM Adapter Plugin
+# Rainmeter LHM Adapter Plugin
 #
 # Phase 2: the plugin hosts the .NET Framework CLR and drives
 # LibreHardwareMonitorLib.dll through the managed LhmBridge assembly. No WMI.
@@ -132,6 +132,58 @@ else()
     message(WARNING "LibreHardwareMonitorLib.dll not found at ${LHM_LIB_DLL}; "
         "LhmBridge.dll will not be built. Set -DLHM_LIB_DLL=<path>.")
 endif()
+
+# --- Native sensor-map generator + end-to-end smoke test -------------------
+# Both reuse LhmLibClient (the CLR host that drives LhmBridge), so the scanner
+# and the plugin enumerate sensors through ONE path and their FNV-1a IDs always
+# agree. generate_map writes sensor_map.ini (Plan B: no WMI, no pythonnet);
+# test_lhm_lib reads a few known sensors as a smoke test. Both are built by
+# default (test_sensor_map, the pure-SensorMap unit test, stays under BUILD_TESTS).
+add_executable(generate_map
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Tools/generate_map/generate_map.cpp
+    src/LhmLibClient.cpp
+)
+target_include_directories(generate_map PRIVATE src)
+target_compile_definitions(generate_map PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_link_libraries(generate_map PRIVATE ole32.lib oleaut32.lib)
+
+add_executable(test_lhm_lib
+    tests/test_lhm_lib.cpp
+    src/LhmLibClient.cpp
+)
+target_include_directories(test_lhm_lib PRIVATE src)
+target_compile_definitions(test_lhm_lib PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_link_libraries(test_lhm_lib PRIVATE ole32.lib oleaut32.lib)
+
+# Each discovers LhmBridge.dll next to its own module at runtime, so copy the
+# bridge DLL beside both executables (only when LhmBridge was actually built).
+foreach(t generate_map test_lhm_lib)
+    set_target_properties(${t} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/Release"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/bin/Debug"
+    )
+    if(TARGET LhmBridge)
+        add_dependencies(${t} LhmBridge)
+        add_custom_command(TARGET ${t} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${LHM_BRIDGE_DLL}" "$<TARGET_FILE_DIR:${t}>"
+            COMMENT "Copying LhmBridge.dll next to ${t}"
+        )
+    endif()
+endforeach()
+
+# test_plugin: drives HWiNFO.dll exports as Rainmeter does (LoadLibrary +
+# Initialize/Update/Finalize) to verify the full HWiNFOSensorId -> sensor_map.ini
+# -> LHM value path end-to-end (Plugin.cpp + SensorMap + LhmLibClient + LhmBridge).
+add_executable(test_plugin tests/test_plugin.cpp)
+target_compile_definitions(test_plugin PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+add_dependencies(test_plugin HWiNFO)
+set_target_properties(test_plugin PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/Release"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/bin/Debug"
+)
 
 # --- Optional unit tests -------------------------------------------------
 option(BUILD_TESTS "Build unit tests" OFF)

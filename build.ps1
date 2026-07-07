@@ -1,14 +1,13 @@
-﻿# Build script for rainmeter-lhm-adapter (Phase 2)
+# Build script for rainmeter-lhm-adapter (Phase 3)
 # Requires: Visual Studio 2022 Build Tools with "Desktop development with C++",
 #           CMake 3.15+, and the .NET Framework csc.exe (ships with Windows).
 #
 # Usage:
-#   .\build.ps1              # Build HWiNFO.dll + LhmBridge.dll (via CMake)
+#   .\build.ps1              # Build HWiNFO.dll + LhmBridge.dll + generate_map.exe
 #   .\build.ps1 -Clean       # Clean the build directory first
 #
-# The sensor-map generator is now a Python script
-# (Tools\generate_map\generate_map.py) using pythonnet -- it is NOT built
-# here. Run it separately after installing pythonnet (pip install pythonnet).
+# The sensor-map generator (generate_map.exe) is built by CMake alongside the
+# plugin (Phase 3 Plan B: native, reuses LhmLibClient -- no WMI, no pythonnet).
 
 param(
     [switch]$Clean
@@ -67,6 +66,7 @@ $output | ForEach-Object { Write-Host $_ }
 
 $dllPath = "$BuildDir\bin\Release\HWiNFO.dll"
 $bridgePath = "$BuildDir\bin\Release\LhmBridge.dll"
+$genPath = "$BuildDir\bin\Release\generate_map.exe"
 $ok = $true
 if (Test-Path $dllPath) {
     $size = (Get-Item $dllPath).Length
@@ -81,14 +81,18 @@ if (Test-Path $bridgePath) {
     Write-Warning "LhmBridge.dll not found (managed bridge). The plugin will not work without it."
     $ok = $false
 }
+if (Test-Path $genPath) {
+    Write-Host "SUCCESS: $genPath" -ForegroundColor Green
+} else {
+    Write-Warning "generate_map.exe not found (sensor-map generator)."
+}
 
 if ($ok) {
     Write-Host ""
     Write-Host "Build complete!" -ForegroundColor Green
     Write-Host "Next:" -ForegroundColor Yellow
-    Write-Host "  .\install.ps1                                  # install to Rainmeter" -ForegroundColor Yellow
-    Write-Host "  python Tools\generate_map\generate_map.py      # generate sensor_map.ini" -ForegroundColor Yellow
-    Write-Host "    (requires: pip install pythonnet)" -ForegroundColor Gray
+    Write-Host "  .\Plugin\build\bin\Release\generate_map.exe   # generate sensor_map.ini (Admin for CPU temp)" -ForegroundColor Yellow
+    Write-Host "  .\install.ps1                                 # install HWiNFO.dll + LhmBridge.dll + map" -ForegroundColor Yellow
 } else {
     exit 1
 }

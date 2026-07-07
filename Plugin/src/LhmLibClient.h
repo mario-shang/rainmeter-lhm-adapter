@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <string>
 
@@ -52,6 +52,13 @@ public:
         const std::wstring& hardwareName,
         const std::wstring& sensorType,
         const std::wstring& sensorName);
+
+    // Enumerate every sensor in the opened Computer tree and return them as
+    // newline-separated "HardwareType|HardwareName|SensorType|SensorName"
+    // tuples (no trailing newline). Empty if unavailable. The generate_map
+    // tool hashes each tuple (FNV-1a, UTF-8) to a sensor ID and writes
+    // sensor_map.ini through the same enumeration path GetValue matches.
+    std::wstring ListSensors();
 
     // True once Initialize() has successfully opened the LHM Computer.
     bool IsAvailable() const;
