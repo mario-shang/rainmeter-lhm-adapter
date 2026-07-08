@@ -126,6 +126,11 @@ const SensorMapping* SensorMap::Lookup(uint32_t sensorId) const {
     return nullptr;
 }
 
+const SensorMapping* SensorMap::GetAt(size_t index) const {
+    if (index >= m_mappings.size()) return nullptr;
+    return &m_mappings[index];
+}
+
 void SensorMap::Clear() {
     m_mappings.clear();
 }

@@ -60,19 +60,12 @@ endif()
 # --- Native plugin DLL ---------------------------------------------------
 add_library(HWiNFO SHARED
     src/Plugin.cpp
-    src/LhmLibClient.cpp
-    src/SensorMap.cpp
 )
 
 target_include_directories(HWiNFO PRIVATE src)
 
-# ole32/oleaut32: COM + VARIANT/SAFEARRAY/BSTR used by the CLR host.
-# No wbemuuid (WMI removed in Phase 2). CLR hosting functions and GUIDs
-# come from #import of mscoree.tlb/mscorlib.tlb, so no mscoree.lib either.
-target_link_libraries(HWiNFO PRIVATE
-    ole32.lib
-    oleaut32.lib
-)
+# Thin client: no CLR/COM in the plugin DLL. It uses only default system
+# libs (kernel32 for file mapping / GetProcAddress), so it links nothing extra.
 
 if(MSVC)
     target_compile_definitions(HWiNFO PRIVATE
@@ -155,9 +148,20 @@ target_include_directories(test_lhm_lib PRIVATE src)
 target_compile_definitions(test_lhm_lib PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_link_libraries(test_lhm_lib PRIVATE ole32.lib oleaut32.lib)
 
+# lhm_host: resident out-of-process host (CLR + LHM); writes the shared-memory
+# table the thin HWiNFO.dll reads. Reuses LhmLibClient + SensorMap.
+add_executable(lhm_host
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Tools/lhm_host/lhm_host.cpp
+    src/LhmLibClient.cpp
+    src/SensorMap.cpp
+)
+target_include_directories(lhm_host PRIVATE src)
+target_compile_definitions(lhm_host PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+target_link_libraries(lhm_host PRIVATE ole32.lib oleaut32.lib)
+
 # Each discovers LhmBridge.dll next to its own module at runtime, so copy the
-# bridge DLL beside both executables (only when LhmBridge was actually built).
-foreach(t generate_map test_lhm_lib)
+# bridge DLL beside each of these executables (only when LhmBridge was actually built).
+foreach(t generate_map test_lhm_lib lhm_host)
     set_target_properties(${t} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
         RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/Release"

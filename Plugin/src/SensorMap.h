@@ -49,6 +49,9 @@ public:
     // Returns nullptr if not found.
     const SensorMapping* Lookup(uint32_t sensorId) const;
 
+    // Indexed access over loaded mappings (0..Count()-1). nullptr if out of range.
+    const SensorMapping* GetAt(size_t index) const;
+
     // Number of loaded mappings.
     size_t Count() const { return m_mappings.size(); }
 

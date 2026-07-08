@@ -1,7 +1,7 @@
 ﻿// test_plugin -- drives the HWiNFO.dll Rainmeter plugin through the MODERN
 // Rainmeter plugin API (Initialize(void** data, void* rm) + Rm* accessors) to
-// verify the full HWiNFOSensorId -> sensor_map.ini -> LHM value path:
-// Plugin.cpp + SensorMap + LhmLibClient + LhmBridge + LHM.
+// verify the thin plugin path: Initialize/Update/Finalize read values from
+// the resident LHM host shared memory (run lhm_host.exe first; see LhmShared.h).
 //
 // Because Rainmeter is not present, this EXE exports its own RmReadString stub
 // (the plugin resolves it via GetModuleHandle(NULL) after Rainmeter.dll). The
@@ -84,7 +84,7 @@ int wmain() {
     if (!pInit || !pUpdate || !pFinal) { wprintf(L"missing plugin exports\n"); return 1; }
 
     wprintf(L"HWiNFO.dll loaded (Initialize/Update/Finalize OK).\n");
-    wprintf(L"Initializing %d measures (boots CLR + LHM Computer on first)...\n\n", N);
+    wprintf(L"Initializing %d measures (thin client; reads LHM host shared memory)...\n\n", N);
 
     void* data[8] = {0};
     for (int i = 0; i < N; ++i) {

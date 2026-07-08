@@ -87,6 +87,13 @@ if (Test-Path $genPath) {
     Write-Warning "generate_map.exe not found (sensor-map generator)."
 }
 
+$hostPath = "$BuildDir\bin\Release\lhm_host.exe"
+if (Test-Path $hostPath) {
+    Write-Host "SUCCESS: $hostPath" -ForegroundColor Green
+} else {
+    Write-Warning "lhm_host.exe not found (resident LHM host; the thin plugin reads from it)."
+}
+
 if ($ok) {
     Write-Host ""
     Write-Host "Build complete!" -ForegroundColor Green
