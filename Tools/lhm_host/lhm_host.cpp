@@ -2,10 +2,10 @@
 //
 // Boots the .NET CLR + LibreHardwareMonitor by reusing LhmLibClient (the SAME
 // host generate_map uses), loads sensor_map.ini, and on a timer queries every
-// mapped sensor, writing the latest values into a shared-memory table the thin
-// HWiNFO.dll plugin reads (see LhmShared.h). This keeps all CLR/LHM activity
-// out of the Rainmeter process and lets the host run elevated (kernel-driver
-// sensors) while Rainmeter runs non-elevated.
+// mapped sensor. It publishes the FULL sensor table -- HWiNFO numeric id, the
+// LHM 4-tuple, unit, and live value -- into a shared-memory region (LhmShared.h)
+// that the thin HWiNFO.dll plugin and any native client (lhm_list) read. This is
+// the "sensor list" an HWiNFO skin enumerates, plus the value path it looks up.
 //
 // Usage:
 //   lhm_host.exe [sensor_map.ini] [-refresh <ms>]
@@ -57,12 +57,18 @@ BOOL WINAPI OnCtrl(DWORD type) {
     return TRUE;
 }
 
+void CopyWStr(wchar_t* dst, size_t cap, const std::wstring& src) {
+    if (cap == 0) return;
+    if (src.empty()) { dst[0] = 0; return; }
+    wcsncpy_s(dst, cap, src.c_str(), _TRUNCATE);
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
     Args args = ParseArgs(argc, argv);
     wprintf(L"LHM Host (out-of-process)\n");
-    wprintf(L"  map:    %ls\n", args.mapPath.c_str());
+    wprintf(L"  map:     %ls\n", args.mapPath.c_str());
     wprintf(L"  refresh: %u ms\n", args.refreshMs);
     fflush(stdout);
 
@@ -102,8 +108,16 @@ int wmain(int argc, wchar_t** argv) {
     const size_t bytes = lhm::ShmBytes(lhm::kShmCapacity);
     HANDLE hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                      0, (DWORD)bytes, lhm::kShmName);
+    DWORD mapErr = GetLastError();
     if (!hMap) {
-        fwprintf(stderr, L"ERROR: CreateFileMapping failed (%lu).\n", GetLastError());
+        fwprintf(stderr, L"ERROR: CreateFileMapping failed (%lu).\n", mapErr);
+        client.Shutdown();
+        return 1;
+    }
+    if (mapErr == ERROR_ALREADY_EXISTS) {
+        fwprintf(stderr, L"ERROR: %ls already exists -- another LHM host is running,\n", lhm::kShmName);
+        fwprintf(stderr, L"       or Rainmeter holds a stale mapping. Stop other lhm_host / restart Rainmeter.\n");
+        CloseHandle(hMap);
         client.Shutdown();
         return 1;
     }
@@ -116,7 +130,7 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 
-    // Immutable header (set once, before the loop).
+    // Immutable header + per-sensor metadata (set once; only values refresh).
     hdr->magic = lhm::kShmMagic;
     hdr->version = lhm::kShmVersion;
     hdr->capacity = lhm::kShmCapacity;
@@ -125,15 +139,21 @@ int wmain(int argc, wchar_t** argv) {
     hdr->pid = (uint64_t)GetCurrentProcessId();
     hdr->sequence = 0;
     hdr->lastUpdateTick = GetTickCount64();
-    lhm::ShmEntry* entries = lhm::Entries(hdr);
+    lhm::ShmSensor* tbl = lhm::Sensors(hdr);
     for (size_t i = 0; i < sensors.size(); ++i) {
-        entries[i].sensorId = sensors[i].sensorId;
-        entries[i].flags = 0;
-        entries[i].value = 0.0;
+        const SensorMapping* m = sensors[i].mapping;
+        lhm::ShmSensor& e = tbl[i];
+        e.sensorId = m->sensorId;
+        e.unit = (uint32_t)lhm::UnitFromType(m->sensorType.c_str());
+        e.value = 0.0;
+        CopyWStr(e.hardwareType, 32, m->hardwareType);
+        CopyWStr(e.hardwareName, 64, m->hardwareName);
+        CopyWStr(e.sensorType,  32, m->sensorType);
+        CopyWStr(e.sensorName,  64, m->sensorName);
     }
 
     SetConsoleCtrlHandler(OnCtrl, TRUE);
-    wprintf(L"Hosting %u sensors at %ls (Ctrl-C to stop).\n",
+    wprintf(L"Hosting %u sensors (id + 4-tuple + unit + value) at %ls (Ctrl-C to stop).\n",
             hdr->count, lhm::kShmName);
     fflush(stdout);
 
@@ -142,7 +162,7 @@ int wmain(int argc, wchar_t** argv) {
         lhm::WriterBegin(hdr);
         for (size_t i = 0; i < sensors.size(); ++i) {
             const SensorMapping* m = sensors[i].mapping;
-            entries[i].value = client.QuerySensorValue(
+            tbl[i].value = client.QuerySensorValue(
                 m->hardwareType, m->hardwareName, m->sensorType, m->sensorName);
         }
         hdr->count = (uint32_t)sensors.size();

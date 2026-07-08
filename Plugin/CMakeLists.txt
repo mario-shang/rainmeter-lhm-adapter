@@ -159,6 +159,21 @@ target_include_directories(lhm_host PRIVATE src)
 target_compile_definitions(lhm_host PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 target_link_libraries(lhm_host PRIVATE ole32.lib oleaut32.lib)
 
+
+# lhm_list: native enumeration client. Opens the host's shared memory read-only
+# and prints the live sensor table (id/name/unit/value). No CLR -- a model for
+# any client that wants to enumerate the sensors the host publishes.
+add_executable(lhm_list
+    ${CMAKE_CURRENT_SOURCE_DIR}/../Tools/lhm_host/lhm_list.cpp
+)
+target_include_directories(lhm_list PRIVATE src)
+target_compile_definitions(lhm_list PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
+set_target_properties(lhm_list PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/bin/Release"
+    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/bin/Debug"
+)
+
 # Each discovers LhmBridge.dll next to its own module at runtime, so copy the
 # bridge DLL beside each of these executables (only when LhmBridge was actually built).
 foreach(t generate_map test_lhm_lib lhm_host)

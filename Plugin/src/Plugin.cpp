@@ -127,7 +127,7 @@ RM_EXPORT double Update(void* data) {
     if (!m) return 0.0;
     EnsureShm(nullptr);  // rm unavailable in Update; RmLogLine tolerates null
     double v = 0.0;
-    if (g_shm && lhm::ReadSensor(g_shm, m->sensorId, &v)) {
+    if (g_shm && lhm::ReadValue(g_shm, m->sensorId, &v)) {
         m->cachedValue = v;
         wchar_t buf[64];
         swprintf_s(buf, 64, L"%.1f", v);
