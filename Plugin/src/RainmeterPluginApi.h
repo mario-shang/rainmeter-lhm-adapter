@@ -11,9 +11,9 @@
 // Initialize signature against a modern Rainmeter yields garbage pointers
 // (the crash root cause found in Phase 3B). Options are read with RmReadString.
 //
-// The Rm* accessors are exported by Rainmeter.dll (and, for the standalone
-// test harness, by the host EXE). They are resolved at runtime with
-// GetProcAddress so the plugin links no Rainmeter import library.
+// The Rm* accessors and RmLog are exported by Rainmeter.dll (and, for the
+// standalone test harness, RmReadString by the host EXE). They are resolved at
+// runtime with GetProcAddress so the plugin links no Rainmeter import library.
 #pragma once
 #ifndef RAINMETER_PLUGIN_API_H
 #define RAINMETER_PLUGIN_API_H
@@ -40,5 +40,22 @@ typedef const wchar_t* (*PFN_RmReadString)(void* rm,
                                            const wchar_t* option,
                                            const wchar_t* defaultValue,
                                            int formula);
+
+// Log levels accepted by RmLog / LSLog (Rainmeter's LOG_ERROR..LOG_DEBUG).
+enum RmLogLevel {
+    RMLOG_ERROR   = 1,
+    RMLOG_WARNING = 2,
+    RMLOG_NOTICE  = 3,
+    RMLOG_DEBUG   = 4
+};
+
+// RmLog (modern, Rainmeter 3.0+): void RmLog(void* rm, int level, const wchar_t*).
+// Resolved from Rainmeter.dll at runtime so the plugin links no Rainmeter lib.
+typedef void (*PFN_RmLog)(void* rm, int level, const wchar_t* message);
+
+// LSLog (legacy/deprecated): void LSLog(int level, const wchar_t*). Older
+// Rainmeter builds exported only this 2-arg form; resolved as a fallback so log
+// hints still reach Rainmeter.log there. Modern Rainmeter never reaches it.
+typedef void (*PFN_LSLog)(int level, const wchar_t* message);
 
 #endif // RAINMETER_PLUGIN_API_H
