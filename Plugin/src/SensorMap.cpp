@@ -1,6 +1,8 @@
 #include "SensorMap.h"
+#include <windows.h>
 #include <fstream>
 #include <sstream>
+#include <iterator>
 #include <algorithm>
 
 // Helper: trim whitespace from a wstring (in-place)
@@ -35,16 +37,39 @@ static std::vector<std::wstring> Split(const std::wstring& s, wchar_t delimiter)
 bool SensorMap::LoadFromFile(const wchar_t* filePath) {
     Clear();
 
-    std::wifstream file(filePath);
+    // sensor_map.ini is UTF-8 (generate_map writes it via WideCharToMultiByte,
+    // CP_UTF8). Read it as bytes and decode with MultiByteToWideChar so non-ASCII
+    // names survive: a default-locale wifstream splits UTF-8 multibyte sequences
+    // into one wchar_t per byte, corrupting localized hardware names.
+    std::ifstream file(filePath, std::ios::binary);
     if (!file.is_open()) {
         return false;
     }
+    std::string raw((std::istreambuf_iterator<char>(file)),
+                    std::istreambuf_iterator<char>());
+    file.close();
 
-    // Read the file line by line
+    const char* src = raw.c_str();
+    int srcLen = static_cast<int>(raw.size());
+    if (srcLen >= 3 && (unsigned char)src[0] == 0xEF &&
+        (unsigned char)src[1] == 0xBB && (unsigned char)src[2] == 0xBF) {
+        src += 3;            // skip a UTF-8 BOM if present
+        srcLen -= 3;
+    }
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, src, srcLen, nullptr, 0);
+    std::wstring content;
+    if (wlen > 0) {
+        content.resize(static_cast<size_t>(wlen));
+        MultiByteToWideChar(CP_UTF8, 0, src, srcLen, &content[0], wlen);
+    }
+
+    // Parse the decoded text line by line.
+    std::wistringstream iss(content);
     std::wstring line;
     bool inSensorsSection = false;
 
-    while (std::getline(file, line)) {
+    while (std::getline(iss, line)) {
         Trim(line);
 
         // Skip empty lines and comments

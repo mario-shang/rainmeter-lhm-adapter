@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <cmath>
 
 namespace {
 
@@ -61,6 +62,77 @@ void CopyWStr(wchar_t* dst, size_t cap, const std::wstring& src) {
     if (cap == 0) return;
     if (src.empty()) { dst[0] = 0; return; }
     wcsncpy_s(dst, cap, src.c_str(), _TRUNCATE);
+}
+
+// ---- HWiNFO VSB registry writer ----
+// HWiNFO Sidebar Gadget output publishes sensors to HKCU\SOFTWARE\HWiNFO64\VSB
+// as REG_SZ values Sensor<N>/Label<N>/Value<N>/ValueRaw<N>. Registry-based skins
+// (SilverAzazel Gadgets) read these via Rainmeter Measure=Registry and enumerate
+// them with `reg query` (Gadgets Settings.lua parses that dump). Mirroring the
+// layout makes those skins see us as HWiNFO with no skin changes; the user maps
+// our indices in HWiNFO.inc just as they would for real HWiNFO.
+const wchar_t* kVsbSubKey = L"SOFTWARE\\HWiNFO64\\VSB";
+HKEY g_vsb = nullptr;
+
+bool VsbOpen() {
+    if (g_vsb) return true;
+    // Start clean so the index list matches the current map (stale entries from a
+    // removed sensor would otherwise linger). Only the VSB child is touched.
+    RegDeleteKeyW(HKEY_CURRENT_USER, kVsbSubKey);
+    DWORD disp = 0;
+    LSTATUS rc = RegCreateKeyExW(HKEY_CURRENT_USER, kVsbSubKey, 0, nullptr, 0,
+                                 KEY_SET_VALUE, nullptr, &g_vsb, &disp);
+    return rc == ERROR_SUCCESS;
+}
+
+static void VsbSetStr(const wchar_t* name, const std::wstring& s) {
+    if (!g_vsb) return;
+    RegSetValueExW(g_vsb, name, 0, REG_SZ, (const BYTE*)s.c_str(),
+                   (DWORD)((s.size() + 1) * sizeof(wchar_t)));
+}
+
+// Create all four values once, grouped per sensor, so `reg query` lists them
+// consecutively (the Gadgets parser expects Sensor,Label,Value,ValueRaw adjacent).
+void VsbWriteEntry(uint32_t n, const std::wstring& sensor, const std::wstring& label) {
+    std::wstring b;
+    b  = L"Sensor";   b += std::to_wstring(n); VsbSetStr(b.c_str(), sensor);
+    b  = L"Label";    b += std::to_wstring(n); VsbSetStr(b.c_str(), label);
+    b  = L"Value";    b += std::to_wstring(n); VsbSetStr(b.c_str(), L"0");
+    b  = L"ValueRaw"; b += std::to_wstring(n); VsbSetStr(b.c_str(), L"0");
+}
+
+// Refresh only the live values; Sensor/Label keep their slot and order.
+void VsbUpdateValue(uint32_t n, const std::wstring& value, const std::wstring& valueRaw) {
+    std::wstring b;
+    b  = L"Value";    b += std::to_wstring(n); VsbSetStr(b.c_str(), value);
+    b  = L"ValueRaw"; b += std::to_wstring(n); VsbSetStr(b.c_str(), valueRaw);
+}
+
+std::wstring FormatRaw(double v) {
+    wchar_t buf[32];
+    if (std::isfinite(v) && v == std::floor(v)) swprintf_s(buf, 32, L"%.0f", v);
+    else                                        swprintf_s(buf, 32, L"%.2f", v);
+    return buf;
+}
+
+std::wstring FormatValue(double v, lhm::SensorUnit u) {
+    return FormatRaw(v) + L" " + std::wstring(lhm::UnitSuffix(u));
+}
+
+std::wstring HardwareClass(const std::wstring& ht) {
+    if (ht.rfind(L"Gpu", 0) == 0)  return L"GPU";
+    if (ht == L"Cpu")              return L"CPU";
+    if (ht == L"Memory")           return L"RAM";
+    if (ht == L"Network")          return L"Network";
+    if (ht == L"Motherboard")      return L"Motherboard";
+    if (ht == L"Storage")          return L"Storage";
+    return ht.empty() ? L"Sensor" : ht;
+}
+
+std::wstring FormatSensor(const SensorMapping& m) {
+    // HWiNFO-like: "CPU [#0]: Intel Core i7-7700K: Temperature"
+    return HardwareClass(m.hardwareType) + L" [#0]: " + m.hardwareName +
+           L": " + m.sensorType;
 }
 
 }  // namespace
@@ -152,6 +224,19 @@ int wmain(int argc, wchar_t** argv) {
         CopyWStr(e.sensorName,  64, m->sensorName);
     }
 
+    // Publish to the HWiNFO VSB registry so registry-based skins (e.g. Gadgets)
+    // read us as HWiNFO. Values are refreshed each tick below.
+    if (VsbOpen()) {
+        for (size_t i = 0; i < sensors.size(); ++i) {
+            const SensorMapping* m = sensors[i].mapping;
+            VsbWriteEntry((uint32_t)i, FormatSensor(*m), m->sensorName);
+        }
+        wprintf(L"Publishing %zu sensors to HKCU\\SOFTWARE\\HWiNFO64\\VSB (HWiNFO VSB).\n",
+                sensors.size());
+    } else {
+        fwprintf(stderr, L"WARNING: could not open VSB registry key (err=%ld).\n",
+                 GetLastError());
+    }
     SetConsoleCtrlHandler(OnCtrl, TRUE);
     wprintf(L"Hosting %u sensors (id + 4-tuple + unit + value) at %ls (Ctrl-C to stop).\n",
             hdr->count, lhm::kShmName);
@@ -168,6 +253,14 @@ int wmain(int argc, wchar_t** argv) {
         hdr->count = (uint32_t)sensors.size();
         hdr->lastUpdateTick = GetTickCount64();
         lhm::WriterEnd(hdr);
+
+        // Refresh HWiNFO VSB registry values (outside the seqlock window).
+        for (size_t i = 0; i < sensors.size(); ++i) {
+            double v = tbl[i].value;
+            VsbUpdateValue((uint32_t)i,
+                           FormatValue(v, (lhm::SensorUnit)tbl[i].unit),
+                           FormatRaw(v));
+        }
 
         if ((++refreshNo % 5) == 0) {
             wprintf(L"refresh #%llu: %u sensors updated\n",

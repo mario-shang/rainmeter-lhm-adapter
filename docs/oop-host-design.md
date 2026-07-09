@@ -5,13 +5,17 @@
 
 ## Positioning
 
-This project began as a Rainmeter plugin that hosts LibreHardwareMonitorLib in
-process. As the design hardened it became clear that the right shape is not "a
-plugin that happens to talk to LHM" but **an open-source replacement for HWiNFO,
-powered by LibreHardwareMonitor**: a resident, elevated process owns the CLR +
-LHM and exposes a stable sensor table over shared memory, and Rainmeter (or any
-client) reads it through a thin native plugin that *looks like* the HWiNFO
-plugin to skins.
+This project is an **enhancement of LibreHardwareMonitor**, not a reinvention
+of it. LHM is an excellent managed sensor library, but it ships no data tap that
+HWiNFO skins can consume: it never writes the HWiNFO VSB registry
+(`HKCU\SOFTWARE\HWiNFO64\VSB` -- verified absent even while LHM runs), has no
+shared memory, and its WMI namespace (`root\LibreHardwareMonitor`) is off by
+default and is not what skins read. Being a managed library it also has no
+native-callable interface. So this project adds exactly what LHM lacks to reach
+the HWiNFO-skin world: a native CLR host to drive LHM headlessly, the HWiNFO VSB
+registry output (so Gadgets-style skins work unchanged), and a thin `HWiNFO.dll`
+plugin (for id-based skins). To Rainmeter skins it looks like HWiNFO; under the
+hood it is open-source LHM, with no HWiNFO installed.
 
 - To a Rainmeter skin it is the HWiNFO plugin: `Measure=Plugin`,
   `Plugin=HWiNFO.dll`, `HWiNFOSensorId=<numeric id>`. Existing HWiNFO skins and
@@ -122,6 +126,44 @@ ShmSensor { sensorId, unit, value,
   `SnapshotAll` (whole-table copy). `kShmVersion = 2`; readers reject a host with
   a mismatched magic/version instead of reading garbage.
 
+## HWiNFO VSB registry (the real skin interface)
+
+The shared-memory + `HWiNFO.dll` path above serves *id-based* skins
+(`Plugin=HWiNFO.dll`, `HWiNFOSensorId=<id>`, like our `example` skin). But the
+most popular HWiNFO skins -- SilverAzazel **Gadgets** and the HWiNFO "Sidebar
+Gadget" ecosystem -- do **not** use the plugin for values. They read the **VSB
+registry**: HWiNFO publishes selected sensors to
+`HKEY_CURRENT_USER\SOFTWARE\HWiNFO64\VSB` as `REG_SZ` values
+`Sensor<N>` / `Label<N>` / `Value<N>` / `ValueRaw<N>`, and skins read them with
+Rainmeter's built-in `Measure=Registry`. Gadgets even enumerates the list by
+shelling `reg query HKEY_CURRENT_USER\SOFTWARE\HWiNFO64\VSB` and parsing the
+dump (its `Settings.lua` expects `Sensor,Label,Value,ValueRaw` on consecutive
+lines per index).
+
+So to look like HWiNFO to those skins, `lhm_host` writes the same VSB registry
+values from the same sensor table:
+
+- On start it clears the `VSB` subkey (only the child, never the `HWiNFO64`
+  parent) so the index list matches the current `sensor_map.ini` exactly, then
+  writes each sensor once, grouped per index (`Sensor<N>`, `Label<N>`,
+  `Value<N>`, `ValueRaw<N>`), so `reg query` lists them consecutively (verified:
+  `reg query` preserves insertion order). `Sensor<N>` is HWiNFO-style
+  (`CPU [#0]: <name>: <type>`); `Label<N>` is the sensor name.
+- Each tick it refreshes only `Value<N>` / `ValueRaw<N>` (immutable
+  `Sensor`/`Label` keep their slot/order). `ValueRaw` is the clean numeric
+  string skins parse; `Value` adds the unit suffix.
+
+Migration for a Gadgets user is identical to real HWiNFO: run the host, open a
+gadget's Settings and click **List HWiNFO Indexes** (it now lists our 87
+sensors instead of "not configured"), then assign the indices to the variables
+in `HWiNFO.inc`. Both the VSB registry (Gadgets-style skins) and the shared
+memory + `HWiNFO.dll` plugin (id-based skins) are fed by one host, so both
+families work at once.
+
+Verified in-sandbox (non-elevated host): writes 348 `REG_SZ` values (87x4)
+grouped consecutively; live GPU Core temperature `ValueRaw56=44` /
+`Value56="44 °C"`; `reg query` output matches the Gadgets parser layout. Live
+CPU temperature requires the elevated host (as with real HWiNFO).
 ## IPC: shared memory + seqlock
 
 - **Name:** `Local\LHMAdapter_Sensors` (session-scoped). An elevated host and a
@@ -205,9 +247,16 @@ mapping an old Rainmeter still holds open. The fix for a stuck
 
 ## Roadmap (iterate later)
 
-- **HWiNFO shared-memory struct emulation:** publish the sensors in HWiNFO's own
-  shared-memory layout so auto-discovering skins (Gadgets, etc.) pick them up
-  with no id mapping -- the biggest remaining compatibility gap.
+- **HWiNFO VSB registry (done):** the host now writes
+  `HKCU\SOFTWARE\HWiNFO64\VSB` (Sensor/Label/Value/ValueRaw per index), the
+  interface Gadgets-style skins actually read -- so they see us as HWiNFO with no
+  skin changes (the user maps indices in `HWiNFO.inc` as usual). This replaced
+  the earlier "shared-memory struct emulation" idea, which was the wrong target:
+  those skins use the registry, not HWiNFO's binary shared memory.
+- **Plugin-id compatibility:** for skins that do use `Plugin=HWiNFO.dll` +
+  `HWiNFOSensorId`, our ids are LHM-derived (FNV-1a of the 4-tuple), not HWiNFO's;
+  the `lhm_list` discovery tool covers mapping. Matching HWiNFO's exact id scheme
+  is not planned (would require running real HWiNFO).
 - Auto-start host via scheduled task (highest privileges) at logon; tray icon /
   watchdog so the resident process is not a bare console.
 - Stale-data detection / reconnect on host restart (`lastUpdateTick` watchdog).
