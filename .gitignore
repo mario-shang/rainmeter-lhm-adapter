@@ -31,3 +31,8 @@ generate_log.txt
 probe_result.txt
 __pycache__/
 commit_msg.txt
+
+# Machine-specific scratch
+test_map.ini
+vsb_dump.reg
+

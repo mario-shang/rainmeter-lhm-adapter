@@ -101,6 +101,11 @@ int wmain(int argc, wchar_t** argv) {
     }
     wprintf(L"Initialize OK (CLR + LhmBridge + LHM Computer open).\n\n");
 
+    client.Update();
+    Sleep(300);
+    client.Update();
+    Sleep(300);
+    client.Update();
     std::wstring blob = client.ListSensors();
     client.Shutdown();
 

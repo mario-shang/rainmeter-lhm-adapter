@@ -245,6 +245,84 @@ mapping an old Rainmeter still holds open. The fix for a stuck
 - Elevated host + example skin (user, `show_example.ps1`) => all five measures
   show live values, CPU temperature non-zero.
 
+## Gadgets skin integration (VSB registry)
+
+The host writes `HKCU\SOFTWARE\HWiNFO64\VSB` so SilverAzide Gadgets skins read
+LHM data through their existing `Measure=Registry` path -- no plugin call needed.
+The VSB layout mirrors HWiNFO's Sidebar Gadget output exactly:
+`Sensor<N>`/`Label<N>`/`Value<N>`/`ValueRaw<N>` per sensor index, written in
+consecutive groups so `reg query` lists them in the order the Gadgets
+`Settings.lua` parser expects.
+
+### How it works
+
+`lhm_host` at startup:
+1. `VsbOpen()` -- deletes and recreates `HKCU\SOFTWARE\HWiNFO64\VSB` (child
+   subkey only) so the index list matches the current `sensor_map.ini`.
+2. `VsbWriteEntry(N, ...)` -- writes `Sensor<N>` (HWiNFO-style
+   `"CPU [#0]: <name>: <type>"`), `Label<N>` (sensor name), and `Value<N>` /
+   `ValueRaw<N>` = `"0"` for each sensor, in `sensor_map.ini` order
+   (index 0 = first entry).
+
+Each refresh tick:
+3. `VsbUpdateValue(N, ...)` -- overwrites only `Value<N>` (with unit suffix) and
+   `ValueRaw<N>` (clean numeric string). `Sensor`/`Label` keep their slot.
+
+The sensor index is the **0-based position in `sensor_map.ini`**, NOT the FNV
+hash ID. CPU sensors occupy indices 0-30 (31 entries); GPU sensors start at 31.
+The user maps these indices in Gadgets' `@Resources\HWiNFO.ini` just as they
+would for real HWiNFO -- e.g. `HWiNFO_GPU0_Temp=62` means "read `ValueRaw62`".
+
+### Known issue: process detection
+
+Gadgets skins check whether HWiNFO is running via `Measure=Process
+ProcessName=HWiNFO64.exe`. When that process is absent, the skin disables all
+HWiNFO measures (`!DisableMeasureGroup HWiNFO`) and shows "HWiNFO is not
+running." Since the adapter replaces `HWiNFO64.exe` with `lhm_host.exe`, this
+check fails and **no VSB data is displayed even though the registry is
+populated.**
+
+Affected files (all in `Gadgets\`):
+- `GPU Meter\GpuMain.inc` -- `[MeasureIsHWiNFORunning]`
+- `HWiNFO Meter\HWiNFO Meter.ini` -- same
+- `All CPU Meter\CpuMain.inc` -- same
+- `UPS Meter\UPS Meter.ini` -- same
+
+**Fix:** change `ProcessName=HWiNFO64.exe` to `ProcessName=lhm_host.exe` in each.
+The `apply_skin_configs.ps1` script patches this in all four files.
+
+### Known issue: `apply_skin_configs.ps1` targets GPU1, not GPU0
+
+The script remaps `HWiNFO_GPU1_*` indices in `HWiNFO.ini`, but the active skin
+is `Gadgets\GPU Meter\GPU #0` (`GpuIndex=0`), which reads `HWiNFO_GPU0_*`.
+The GPU0 indices still hold the old HWiNFO registry numbers, which point to
+wrong sensors in the LHM VSB map:
+
+| Config | Current | VSB content (wrong) | Correct index |
+|---|---|---|---|
+| `GPU0_Temp` | 63 | GPU Hot Spot temp | 62 (GPU Core temp) |
+| `GPU0_CoreLoad` | 45 | D3D Security load | 51 (GPU Core load) |
+| `GPU0_FanUsage` | 27 | CPU Core #1 voltage | 35 (GPU Fan 1) |
+| `GPU0_GPUFanSpeed` | 29 | CPU Core #3 voltage | 33 (GPU Fan Control 1) |
+
+### `apply_skin_configs.ps1`
+
+Helper script (run as Admin, idempotent). Does:
+0. Patches `ProcessName=HWiNFO64.exe` to `ProcessName=lhm_host.exe` in all four
+   skin files (GPU Meter, HWiNFO Meter, All CPU Meter, UPS Meter).
+1. Remaps `HWiNFO_GPU0_*` + `HWiNFO_GPU1_*` indices in `@Resources\HWiNFO.ini`
+   to LHM VSB indices.
+2. Sets `HWiNFO Meter\Variables.inc` Sensor1-5 to concise CPU/GPU/Fan/M-B sensors.
+3. Sets custom labels in `HWiNFO Meter\HWiNFO Meter.ini` via `Substitute`.
+
+### VSB verification note
+
+The VSB registry writes have been verified working: `reg query` from the same
+user account as `lhm_host.exe` shows live, updating `ValueRaw<N>` values (e.g.
+CPU load fluctuating every second). **Do not verify from a different user
+context** -- `HKCU` is per-user, so a sandbox or different account sees a
+different (empty or stale) registry hive.
+
 ## Roadmap (iterate later)
 
 - **HWiNFO VSB registry (done):** the host now writes
@@ -252,7 +330,9 @@ mapping an old Rainmeter still holds open. The fix for a stuck
   interface Gadgets-style skins actually read -- so they see us as HWiNFO with no
   skin changes (the user maps indices in `HWiNFO.inc` as usual). This replaced
   the earlier "shared-memory struct emulation" idea, which was the wrong target:
-  those skins use the registry, not HWiNFO's binary shared memory.
+  those skins use the registry, not HWiNFO's binary shared memory. See the
+  [Gadgets skin integration](#gadgets-skin-integration-vsb-registry) section
+  above for the remaining integration steps (process check, GPU0 index remap).
 - **Plugin-id compatibility:** for skins that do use `Plugin=HWiNFO.dll` +
   `HWiNFOSensorId`, our ids are LHM-derived (FNV-1a of the 4-tuple), not HWiNFO's;
   the `lhm_list` discovery tool covers mapping. Matching HWiNFO's exact id scheme

@@ -402,6 +402,16 @@ std::wstring LhmLibClient::ListSensors() {
     });
 }
 
+void LhmLibClient::Update() {
+    if (!m_impl || !m_impl->available) return;
+    m_impl->runOnWorker([this] {
+        VARIANT ret;
+        VariantInit(&ret);
+        m_impl->Invoke(L"Update", nullptr, 0, &ret);
+        VariantClear(&ret);
+    });
+}
+
 bool LhmLibClient::IsAvailable() const {
     return m_impl && m_impl->available;
 }

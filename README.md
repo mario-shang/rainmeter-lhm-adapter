@@ -103,13 +103,22 @@ Administrator. This is a hardware-access requirement of LHM, not of the adapter.
 
 ## Skin compatibility
 
-The adapter implements the HWiNFO **ID→value** lookup (`HWiNFOSensorId`). Skins
-that call the plugin directly with `HWiNFOSensorId` (like the included example
-skin) work after aligning the IDs. Note: some popular skins (e.g. SilverAzide's
-**Gadgets**) use a Settings/multi-source abstraction layer and rely on the
-HWiNFO sensor-*enumeration* protocol, which this adapter does not implement;
-those need manual ID injection or future enumeration-protocol support.
+The adapter supports two skin data paths:
 
+1. **Plugin path** -- skins using `Measure=Plugin Plugin=HWiNFO.dll
+   HWiNFOSensorId=<id>` (like the included example skin). The thin plugin reads
+   shared memory published by `lhm_host.exe`.
+
+2. **VSB registry path** -- SilverAzide **Gadgets** skins read
+   `HKCU\SOFTWARE\HWiNFO64\VSB` via `Measure=Registry`. `lhm_host.exe`
+   mirrors the HWiNFO Sidebar Gadget registry layout, so Gadgets skins read LHM
+   data with no skin changes beyond mapping VSB indices in `@Resources\HWiNFO.ini`.
+
+> **Known issue:** Gadgets skins check for `HWiNFO64.exe` via `Measure=Process`
+> to detect whether HWiNFO is running. Since the adapter uses `lhm_host.exe`,
+> this check fails and the skin disables all measures. The fix is to change
+> `ProcessName=HWiNFO64.exe` to `ProcessName=lhm_host.exe` in the skin files.
+> See `docs/oop-host-design.md` for details.
 ## License
 
 GPL-2.0 (compatible with Rainmeter).

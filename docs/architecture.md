@@ -182,9 +182,21 @@ not of the adapter.
 
 ## Skin compatibility (Phase 3)
 
-The adapter implements the HWiNFO ID->value lookup only (`HWiNFOSensorId`).
-Skins that call the plugin directly with `HWiNFOSensorId` (e.g. the included
-`Skins/example` skin) work after aligning their IDs to the generated map.
-Popular skins such as SilverAzide Gadgets use a Settings/multi-source abstraction
-and rely on the HWiNFO sensor-enumeration protocol, which this adapter does not
-implement; those require manual ID injection or future enumeration-protocol support.
+The adapter supports two skin data paths:
+
+1. **Plugin path** (`Measure=Plugin`, `Plugin=HWiNFO.dll`,
+   `HWiNFOSensorId=<id>`): the thin plugin reads shared memory published by
+   `lhm_host.exe`. Skins like the included `Skins/example` work after aligning
+   their IDs to the generated `sensor_map.ini`.
+
+2. **VSB registry path** (`Measure=Registry`, reading
+   `HKCU\SOFTWARE\HWiNFO64\VSB`): `lhm_host.exe` mirrors the HWiNFO Sidebar
+   Gadget registry layout (Sensor/Label/Value/ValueRaw per index), so
+   SilverAzide Gadgets skins read LHM data through their existing registry
+   measures with no plugin calls. The user maps VSB indices in Gadgets'
+   `@Resources\HWiNFO.ini` as they would for real HWiNFO.
+
+> **Note:** the architecture described here is the Phase 2 in-process design.
+> The current production path is the out-of-process `lhm_host.exe` -- see
+> `docs/oop-host-design.md` for the full architecture, VSB integration details,
+> and known Gadgets skin issues (process detection, index remapping).

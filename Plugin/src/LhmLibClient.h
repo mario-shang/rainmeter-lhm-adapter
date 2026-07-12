@@ -59,6 +59,7 @@ public:
     // tool hashes each tuple (FNV-1a, UTF-8) to a sensor ID and writes
     // sensor_map.ini through the same enumeration path GetValue matches.
     std::wstring ListSensors();
+void Update();
 
     // True once Initialize() has successfully opened the LHM Computer.
     bool IsAvailable() const;

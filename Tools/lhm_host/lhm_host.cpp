@@ -76,9 +76,13 @@ HKEY g_vsb = nullptr;
 
 bool VsbOpen() {
     if (g_vsb) return true;
-    // Start clean so the index list matches the current map (stale entries from a
-    // removed sensor would otherwise linger). Only the VSB child is touched.
-    RegDeleteKeyW(HKEY_CURRENT_USER, kVsbSubKey);
+    // Open or create the key without deleting it first. If another process
+    // (e.g. Rainmeter's Measure=Registry) holds an open handle, RegDeleteKeyW
+    // would mark the key for deletion and the subsequent RegCreateKeyExW would
+    // fail with ERROR_ACCESS_DENIED -- leaving g_vsb NULL and all VSB writes
+    // silently skipped. Instead we just open/create and overwrite values; any
+    // stale entries beyond the current sensor count are harmless (skins read
+    // only the indices they are configured for).
     DWORD disp = 0;
     LSTATUS rc = RegCreateKeyExW(HKEY_CURRENT_USER, kVsbSubKey, 0, nullptr, 0,
                                  KEY_SET_VALUE, nullptr, &g_vsb, &disp);

@@ -151,6 +151,14 @@ rainmeter-lhm-adapter/
   try/catch + AppDomain.UnhandledException；Plugin.cpp GetString 悬垂指针改稳定缓冲。
 - 寻址路线重定向：按上文「两条路线」替换合成 FNV ID（路线 A 真 ID + 路线 B LHMSensor 别名）。
 
+### Phase 3C: 进程外宿主 + VSB 注册表（完成）
+- 将 CLR + LHM 从 Rainmeter 进程拆出为独立的 lhm_host.exe（提升态，后台常驻），
+  通过共享内存（seqlock）发布完整传感器表；插件 DLL 变为纯 C++ 共享内存读取器，
+  Rainmeter 不再加载 .NET（见 docs/oop-host-design.md）。
+- lhm_host.exe 同步写入 HWiNFO VSB 注册表（HKCU\SOFTWARE\HWiNFO64\VSB），
+  使 SilverAzide Gadgets 等基于 Measure=Registry 的皮肤无需插件调用即可读取 LHM 数据。
+- 已知遗留：Gadgets 皮肤检查 HWiNFO64.exe 进程（需改为 lhm_host.exe）；
+  apply_skin_configs.ps1 仅 remap 了 GPU1 未改 GPU0（见 oop-host-design.md）。
 ### Phase 4: 开源发布（待办）
 README 安装指南、Release 打包、提交 Rainmeter 社区
 
@@ -169,4 +177,4 @@ README 安装指南、Release 打包、提交 Rainmeter 社区
 1. 管理员权限：宿主 CLR 与读 CPU 负载/内存/GPU(NVAPI) 不需管理员；CPU 核心温度/时钟走 LHM 内核驱动，需 Rainmeter 以管理员运行（见 architecture.md）
 2. 传感器 ID 稳定：ID 为四元组 FNV-1a，与 LHM 运行时句柄无关，重启稳定；但换硬件/换机型后四元组变，需重新 generate_map
 3. 不同硬件传感器名称不同：每台机器 sensor_map.ini 不同，需扫描工具生成
-4. 流行皮肤（如 Gadgets）用 Settings 抽象层 + 多数据源、且依赖 HWiNFO 传感器枚举协议；本适配器只实现 ID→值查询，不实现枚举协议，故 Gadgets 不能即插即用，需手动注入 ID 或后续实现枚举协议（见 architecture.md）
+4. 流行皮肤（如 Gadgets）用 Settings 抽象层 + 多数据源、且依赖 HWiNFO 传感器枚举协议；本适配器通过 lhm_host.exe 写入 VSB 注册表（HKCU\SOFTWARE\HWiNFO64\VSB）使 Gadgets 皮肤的 Measure=Registry 路径可用；但皮肤仍检查 HWiNFO64.exe 进程，需改为 lhm_host.exe（见 oop-host-design.md「Gadgets skin integration」节）
