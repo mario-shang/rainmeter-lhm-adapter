@@ -1,7 +1,10 @@
 # Out-of-Process LHM Host -- Design + Prototype
 
-> Branch `feature/oop-host`. The in-process version stays on `master` as the
-> fallback. This document describes the out-of-process split.
+> **Current architecture** (as of the wrap-up). `lhm_host` now enumerates LHM
+> sensors directly -- there is no `sensor_map.ini`, and the thin `HWiNFO.dll`
+> plugin + `SensorMap` path shown below is **archived under `legacy/`** and not
+> built. Treat the plugin / `sensor_map` references here as historical; the
+> shared-memory protocol and VSB registry sections are current.
 
 ## Positioning
 
@@ -257,19 +260,19 @@ consecutive groups so `reg query` lists them in the order the Gadgets
 ### How it works
 
 `lhm_host` at startup:
-1. `VsbOpen()` -- deletes and recreates `HKCU\SOFTWARE\HWiNFO64\VSB` (child
-   subkey only) so the index list matches the current `sensor_map.ini`.
+1. `VsbOpen()` -- opens (or creates) `HKCU\SOFTWARE\HWiNFO64\VSB` without
+   deleting it first, so a concurrent `Measure=Registry` reader is not disrupted.
 2. `VsbWriteEntry(N, ...)` -- writes `Sensor<N>` (HWiNFO-style
    `"CPU [#0]: <name>: <type>"`), `Label<N>` (sensor name), and `Value<N>` /
-   `ValueRaw<N>` = `"0"` for each sensor, in `sensor_map.ini` order
-   (index 0 = first entry).
+   `ValueRaw<N>` = `"0"` for each sensor, in **enumerated order**
+   (index 0 = first sensor LHM reports).
 
 Each refresh tick:
 3. `VsbUpdateValue(N, ...)` -- overwrites only `Value<N>` (with unit suffix) and
    `ValueRaw<N>` (clean numeric string). `Sensor`/`Label` keep their slot.
 
-The sensor index is the **0-based position in `sensor_map.ini`**, NOT the FNV
-hash ID. CPU sensors occupy indices 0-30 (31 entries); GPU sensors start at 31.
+The sensor index is the **0-based position in the enumerated sensor list**, NOT
+the FNV hash ID. CPU sensors occupy indices 0-30 (31 entries); GPU sensors start at 31.
 The user maps these indices in Gadgets' `@Resources\HWiNFO.ini` just as they
 would for real HWiNFO -- e.g. `HWiNFO_GPU0_Temp=62` means "read `ValueRaw62`".
 

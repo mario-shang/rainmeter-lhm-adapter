@@ -1,3 +1,6 @@
+> **HISTORICAL.** This describes the Phase 2 *in-process* CLR plugin
+> architecture, now archived under `legacy/`. The current design is the
+> out-of-process host in [`oop-host-design.md`](oop-host-design.md).
 # LHM Adapter -- Architecture (Phase 2)
 
 ## Overview

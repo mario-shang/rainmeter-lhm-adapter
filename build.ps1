@@ -1,13 +1,10 @@
-# Build script for rainmeter-lhm-adapter (Phase 3)
+# Build script for the LHM data layer (lhm_host headless daemon + clients).
 # Requires: Visual Studio 2022 Build Tools with "Desktop development with C++",
 #           CMake 3.15+, and the .NET Framework csc.exe (ships with Windows).
 #
 # Usage:
-#   .\build.ps1              # Build HWiNFO.dll + LhmBridge.dll + generate_map.exe
+#   .\build.ps1              # Build lhm_host.exe + lhm_list.exe + LhmBridge.dll + test_lhm_lib.exe
 #   .\build.ps1 -Clean       # Clean the build directory first
-#
-# The sensor-map generator (generate_map.exe) is built by CMake alongside the
-# plugin (Phase 3 Plan B: native, reuses LhmLibClient -- no WMI, no pythonnet).
 
 param(
     [switch]$Clean
@@ -47,7 +44,7 @@ $commands
 }
 
 Write-Host "========================================" -ForegroundColor Cyan
-Write-Host "Building C++ Plugin DLL (HWiNFO.dll + LhmBridge.dll)" -ForegroundColor Cyan
+Write-Host "Building LHM data layer (lhm_host + lhm_list + LhmBridge)" -ForegroundColor Cyan
 Write-Host "========================================" -ForegroundColor Cyan
 
 $BuildDir = "$ProjectRoot\Plugin\build"
@@ -64,42 +61,25 @@ if %ERRORLEVEL% neq 0 exit /b %ERRORLEVEL%
 $output = Invoke-VCEnv $cmds
 $output | ForEach-Object { Write-Host $_ }
 
-$dllPath = "$BuildDir\bin\Release\HWiNFO.dll"
-$bridgePath = "$BuildDir\bin\Release\LhmBridge.dll"
-$genPath = "$BuildDir\bin\Release\generate_map.exe"
+$bin = "$BuildDir\bin\Release"
 $ok = $true
-if (Test-Path $dllPath) {
-    $size = (Get-Item $dllPath).Length
-    Write-Host "SUCCESS: $dllPath ($([math]::Round($size/1KB)) KB)" -ForegroundColor Green
-} else {
-    Write-Error "HWiNFO.dll not found. Check build output above."
-    $ok = $false
-}
-if (Test-Path $bridgePath) {
-    Write-Host "SUCCESS: $bridgePath" -ForegroundColor Green
-} else {
-    Write-Warning "LhmBridge.dll not found (managed bridge). The plugin will not work without it."
-    $ok = $false
-}
-if (Test-Path $genPath) {
-    Write-Host "SUCCESS: $genPath" -ForegroundColor Green
-} else {
-    Write-Warning "generate_map.exe not found (sensor-map generator)."
-}
-
-$hostPath = "$BuildDir\bin\Release\lhm_host.exe"
-if (Test-Path $hostPath) {
-    Write-Host "SUCCESS: $hostPath" -ForegroundColor Green
-} else {
-    Write-Warning "lhm_host.exe not found (resident LHM host; the thin plugin reads from it)."
+foreach ($artifact in @("lhm_host.exe","lhm_list.exe","LhmBridge.dll","test_lhm_lib.exe")) {
+    $p = Join-Path $bin $artifact
+    if (Test-Path $p) {
+        $size = (Get-Item $p).Length
+        Write-Host "SUCCESS: $p ($([math]::Round($size/1KB)) KB)" -ForegroundColor Green
+    } else {
+        Write-Error "$artifact not found. Check build output above."
+        $ok = $false
+    }
 }
 
 if ($ok) {
     Write-Host ""
     Write-Host "Build complete!" -ForegroundColor Green
     Write-Host "Next:" -ForegroundColor Yellow
-    Write-Host "  .\Plugin\build\bin\Release\generate_map.exe   # generate sensor_map.ini (Admin for CPU temp)" -ForegroundColor Yellow
-    Write-Host "  .\install.ps1                                 # install HWiNFO.dll + LhmBridge.dll + map" -ForegroundColor Yellow
+    Write-Host "  .\Plugin\build\bin\Release\lhm_host.exe   # resident daemon (Admin for CPU temp)" -ForegroundColor Yellow
+    Write-Host "  .\Plugin\build\bin\Release\lhm_list.exe   # enumerate live sensors" -ForegroundColor Yellow
 } else {
     exit 1
 }

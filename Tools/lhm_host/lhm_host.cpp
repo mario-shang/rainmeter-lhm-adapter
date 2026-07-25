@@ -1,20 +1,19 @@
-﻿// lhm_host -- resident out-of-process LHM host for the Rainmeter HWiNFO adapter.
+﻿// lhm_host -- headless LHM data layer.
 //
-// Boots the .NET CLR + LibreHardwareMonitor by reusing LhmLibClient (the SAME
-// host generate_map uses), loads sensor_map.ini, and on a timer queries every
-// mapped sensor. It publishes the FULL sensor table -- HWiNFO numeric id, the
-// LHM 4-tuple, unit, and live value -- into a shared-memory region (LhmShared.h)
-// that the thin HWiNFO.dll plugin and any native client (lhm_list) read. This is
-// the "sensor list" an HWiNFO skin enumerates, plus the value path it looks up.
+// Boots the .NET CLR + LibreHardwareMonitor via LhmLibClient, enumerates every
+// LHM sensor, and on a timer queries each. It publishes the FULL sensor table
+// -- a stable per-sensor id (FNV-1a of the 4-tuple), the LHM 4-tuple, unit, and
+// live value -- into a shared-memory region (LhmShared.h) for any native client
+// (lhm_list), and mirrors the HWiNFO Sidebar Gadget VSB registry layout so
+// HWiNFO/Rainmeter registry-based skins read LHM data unchanged.
 //
 // Usage:
-//   lhm_host.exe [sensor_map.ini] [-refresh <ms>]
-//   (default map: ./sensor_map.ini; default refresh: 1000 ms)
+//   lhm_host.exe [-refresh <ms>]
+//   (default refresh: 1000 ms)
 //
 // Run elevated for CPU core temperature/clocks. Ctrl-C stops it cleanly.
 #include "LhmShared.h"
 #include "LhmLibClient.h"
-#include "SensorMap.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -27,11 +26,13 @@ namespace {
 
 struct MappedSensor {
     uint32_t sensorId = 0;
-    const SensorMapping* mapping = nullptr;  // owned by SensorMap for the run
+    std::wstring hardwareType;
+    std::wstring hardwareName;
+    std::wstring sensorType;
+    std::wstring sensorName;
 };
 
 struct Args {
-    std::wstring mapPath = L"sensor_map.ini";
     uint32_t refreshMs = 1000;
 };
 
@@ -44,8 +45,6 @@ Args ParseArgs(int argc, wchar_t** argv) {
             for (wchar_t c : std::wstring(argv[++i]))
                 if (c >= L'0' && c <= L'9') r = r * 10u + (uint32_t)(c - L'0');
             if (r > 0) a.refreshMs = r;
-        } else if (s.size() > 0 && s[0] != L'-') {
-            a.mapPath = s;
         }
     }
     return a;
@@ -133,7 +132,37 @@ std::wstring HardwareClass(const std::wstring& ht) {
     return ht.empty() ? L"Sensor" : ht;
 }
 
-std::wstring FormatSensor(const SensorMapping& m) {
+// FNV-1a 32-bit over the UTF-8 encoding of `s`. Stable per-sensor handle
+// (independent of runtime handles); matches the ids generate_map produced.
+uint32_t Fnv1a32(const std::wstring& s) {
+    uint32_t h = 0x811c9dc5u;
+    const uint32_t prime = 0x01000193u;
+    int len = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(),
+                                  nullptr, 0, nullptr, nullptr);
+    if (len > 0) {
+        std::string utf8(len, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(),
+                            utf8.data(), len, nullptr, nullptr);
+        for (unsigned char b : utf8) { h ^= b; h *= prime; }
+        return h;
+    }
+    for (wchar_t c : s) { h ^= (unsigned char)(c & 0xFF); h *= prime; }
+    return h;
+}
+
+std::vector<std::wstring> Split(const std::wstring& s, wchar_t delim) {
+    std::vector<std::wstring> parts;
+    size_t start = 0;
+    for (size_t i = 0; i <= s.size(); ++i) {
+        if (i == s.size() || s[i] == delim) {
+            parts.push_back(s.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    return parts;
+}
+
+std::wstring FormatSensor(const MappedSensor& m) {
     // HWiNFO-like: "CPU [#0]: Intel Core i7-7700K: Temperature"
     return HardwareClass(m.hardwareType) + L" [#0]: " + m.hardwareName +
            L": " + m.sensorType;
@@ -144,32 +173,8 @@ std::wstring FormatSensor(const SensorMapping& m) {
 int wmain(int argc, wchar_t** argv) {
     Args args = ParseArgs(argc, argv);
     wprintf(L"LHM Host (out-of-process)\n");
-    wprintf(L"  map:     %ls\n", args.mapPath.c_str());
     wprintf(L"  refresh: %u ms\n", args.refreshMs);
     fflush(stdout);
-
-    SensorMap map;
-    if (!map.LoadFromFile(args.mapPath.c_str()) || map.Count() == 0) {
-        fwprintf(stderr, L"ERROR: cannot load sensor_map.ini or it is empty: %ls\n",
-                 args.mapPath.c_str());
-        return 1;
-    }
-    wprintf(L"Loaded %zu sensor mappings.\n", map.Count());
-
-    std::vector<MappedSensor> sensors;
-    for (size_t i = 0; i < map.Count(); ++i) {
-        const SensorMapping* m = map.GetAt(i);
-        if (m) sensors.push_back({m->sensorId, m});
-    }
-    if (sensors.empty()) {
-        fwprintf(stderr, L"ERROR: no sensors after parsing.\n");
-        return 1;
-    }
-    if (sensors.size() > lhm::kShmCapacity) {
-        wprintf(L"WARNING: %zu sensors exceed capacity %u; truncating.\n",
-                sensors.size(), lhm::kShmCapacity);
-        sensors.resize(lhm::kShmCapacity);
-    }
 
     LhmLibClient client;
     wprintf(L"Initializing CLR + LibreHardwareMonitor...\n");
@@ -179,7 +184,58 @@ int wmain(int argc, wchar_t** argv) {
         fwprintf(stderr, L"  Is LhmBridge.dll beside this exe and LibreHardwareMonitorLib.dll present?\n");
         return 1;
     }
-    wprintf(L"LHM ready.\n");
+    wprintf(L"LHM ready. Enumerating sensors...\n");
+    fflush(stdout);
+
+    // Warm up LHM so hardware/sensors are detected before enumeration.
+    client.Update(); Sleep(300);
+    client.Update(); Sleep(300);
+    client.Update();
+
+    std::wstring blob = client.ListSensors();
+    if (blob.empty()) {
+        fwprintf(stderr, L"ERROR: no sensors enumerated. Is LHM detecting hardware?\n");
+        fwprintf(stderr, L"  Some sensors require Administrator (kernel driver).\n");
+        client.Shutdown();
+        return 1;
+    }
+
+    std::vector<MappedSensor> sensors;
+    size_t start = 0;
+    while (true) {
+        size_t nl = blob.find(L'\n', start);
+        std::wstring line = (nl == std::wstring::npos)
+            ? blob.substr(start) : blob.substr(start, nl - start);
+        if (!line.empty()) {
+            auto parts = Split(line, L'|');
+            if (parts.size() == 4) {
+                MappedSensor s;
+                s.hardwareType = parts[0];
+                s.hardwareName = parts[1];
+                s.sensorType = parts[2];
+                s.sensorName = parts[3];
+                s.sensorId = Fnv1a32(line);
+                sensors.push_back(std::move(s));
+            } else {
+                wprintf(L"WARNING: malformed line (%zu fields): %ls\n",
+                        parts.size(), line.c_str());
+            }
+        }
+        if (nl == std::wstring::npos) break;
+        start = nl + 1;
+    }
+
+    if (sensors.empty()) {
+        fwprintf(stderr, L"ERROR: no sensors after parsing.\n");
+        client.Shutdown();
+        return 1;
+    }
+    if (sensors.size() > lhm::kShmCapacity) {
+        wprintf(L"WARNING: %zu sensors exceed capacity %u; truncating.\n",
+                sensors.size(), lhm::kShmCapacity);
+        sensors.resize(lhm::kShmCapacity);
+    }
+    wprintf(L"Loaded %zu sensors.\n", sensors.size());
 
     const size_t bytes = lhm::ShmBytes(lhm::kShmCapacity);
     HANDLE hMap = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
@@ -217,23 +273,22 @@ int wmain(int argc, wchar_t** argv) {
     hdr->lastUpdateTick = GetTickCount64();
     lhm::ShmSensor* tbl = lhm::Sensors(hdr);
     for (size_t i = 0; i < sensors.size(); ++i) {
-        const SensorMapping* m = sensors[i].mapping;
+        const MappedSensor& s = sensors[i];
         lhm::ShmSensor& e = tbl[i];
-        e.sensorId = m->sensorId;
-        e.unit = (uint32_t)lhm::UnitFromType(m->sensorType.c_str());
+        e.sensorId = s.sensorId;
+        e.unit = (uint32_t)lhm::UnitFromType(s.sensorType.c_str());
         e.value = 0.0;
-        CopyWStr(e.hardwareType, 32, m->hardwareType);
-        CopyWStr(e.hardwareName, 64, m->hardwareName);
-        CopyWStr(e.sensorType,  32, m->sensorType);
-        CopyWStr(e.sensorName,  64, m->sensorName);
+        CopyWStr(e.hardwareType, 32, s.hardwareType);
+        CopyWStr(e.hardwareName, 64, s.hardwareName);
+        CopyWStr(e.sensorType,  32, s.sensorType);
+        CopyWStr(e.sensorName,  64, s.sensorName);
     }
 
     // Publish to the HWiNFO VSB registry so registry-based skins (e.g. Gadgets)
     // read us as HWiNFO. Values are refreshed each tick below.
     if (VsbOpen()) {
         for (size_t i = 0; i < sensors.size(); ++i) {
-            const SensorMapping* m = sensors[i].mapping;
-            VsbWriteEntry((uint32_t)i, FormatSensor(*m), m->sensorName);
+            VsbWriteEntry((uint32_t)i, FormatSensor(sensors[i]), sensors[i].sensorName);
         }
         wprintf(L"Publishing %zu sensors to HKCU\\SOFTWARE\\HWiNFO64\\VSB (HWiNFO VSB).\n",
                 sensors.size());
@@ -250,9 +305,9 @@ int wmain(int argc, wchar_t** argv) {
     while (g_stop == 0) {
         lhm::WriterBegin(hdr);
         for (size_t i = 0; i < sensors.size(); ++i) {
-            const SensorMapping* m = sensors[i].mapping;
+            const MappedSensor& s = sensors[i];
             tbl[i].value = client.QuerySensorValue(
-                m->hardwareType, m->hardwareName, m->sensorType, m->sensorName);
+                s.hardwareType, s.hardwareName, s.sensorType, s.sensorName);
         }
         hdr->count = (uint32_t)sensors.size();
         hdr->lastUpdateTick = GetTickCount64();
