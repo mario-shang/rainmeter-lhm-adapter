@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -224,6 +225,19 @@ int wmain(int argc, wchar_t** argv) {
         if (nl == std::wstring::npos) break;
         start = nl + 1;
     }
+
+    // Publish in a stable, sorted order (hwType, sensorType, sensorName) -- the
+    // same order generate_map wrote sensor_map.ini, so HWiNFO.ini indices mapped
+    // to that layout keep matching. The raw LHM enumeration order (e.g. SuperIO
+    // first) would otherwise shift every index on each run.
+    std::sort(sensors.begin(), sensors.end(),
+              [](const MappedSensor& a, const MappedSensor& b) {
+        int c = _wcsicmp(a.hardwareType.c_str(), b.hardwareType.c_str());
+        if (c != 0) return c < 0;
+        c = _wcsicmp(a.sensorType.c_str(), b.sensorType.c_str());
+        if (c != 0) return c < 0;
+        return _wcsicmp(a.sensorName.c_str(), b.sensorName.c_str()) < 0;
+    });
 
     if (sensors.empty()) {
         fwprintf(stderr, L"ERROR: no sensors after parsing.\n");
